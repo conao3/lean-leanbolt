@@ -94,6 +94,24 @@ def check_api(port):
         raise AssertionError("Inventory OpenAPI contract changed\n" + "\n".join(diff))
     assert spec["openapi"] == "3.1.0"
     request("POST", "/openapi.json", 405, allow={"GET"})
+    for url, script in [
+        ("/docs", "swagger-ui-dist@"),
+        ("/redoc", "redoc@"),
+        ("/scalar", "@scalar/api-reference@"),
+    ]:
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("GET", url)
+            page = conn.getresponse()
+            html = page.read().decode()
+        finally:
+            conn.close()
+        print("GET", url, page.status)
+        assert page.status == 200, html[:300]
+        assert page.headers["Content-Type"] == "text/html; charset=utf-8", page.headers["Content-Type"]
+        assert "<title>Inventory</title>" in html and '"/openapi.json"' in html
+        assert f"https://cdn.jsdelivr.net/npm/{script}" in html
+        request("POST", url, 405, allow={"GET"})
     paths = spec["paths"]
     by_id = "/items/{id}"
     assert set(paths["/items"]) == {"get", "post"}

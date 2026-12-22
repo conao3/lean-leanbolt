@@ -10,9 +10,10 @@ together. The Nix build checks the revision and builds from a local copy.
 
 ## Repository layout
 
-- `Leanbolt.lean` and `Leanbolt/` (`BodyLimit.lean`, `Handler.lean`,
-  `OpenAPI.lean`, `Router.lean`, `Server.lean`, `Decorators.lean`): public
-  library modules. `App` and `Route` live in `Leanbolt/Handler.lean`.
+- `Leanbolt.lean` and `Leanbolt/` (`BodyLimit.lean`, `Docs.lean`,
+  `Handler.lean`, `OpenAPI.lean`, `Router.lean`, `Server.lean`,
+  `Decorators.lean`): public library modules. `App` and `Route` live in
+  `Leanbolt/Handler.lean`.
 - `Main.lean`: runnable inventory demo executable (`leanbolt-demo`).
 - `TestMain.lean`: unit and in-memory handler test driver (`leanbolt_test`).
 - `audit/`: separate Lake package running `leanassay` mutation checks against
@@ -34,6 +35,9 @@ together. The Nix build checks the revision and builds from a local copy.
   Keep the audit package independent of the ordinary test build.
 - If a workflow changes, regenerate and verify its lock with
   `gh actions-lock --no-interactive` and `gh actions-lock --verify`.
+- `Leanbolt/Docs.lean` pins each docs CDN file by exact version and SRI hash.
+  When changing one, update both, then open `/docs`, `/redoc` and `/scalar` of
+  the live demo in a browser. `make check` does not load the CDN files.
 - Review intentional OpenAPI changes against the HTTP cases before updating
   `scripts/inventory.openapi.json`. Keep exactly one `toml` and one `lean`
   fenced code block in `README.md` so `scripts/check_readme.sh` compiles the

@@ -1,4 +1,5 @@
 import Leanbolt.BodyLimit
+import Leanbolt.Docs
 import Leanbolt.Handler
 import Leanbolt.OpenAPI
 import Leanbolt.Router

@@ -1,5 +1,6 @@
 import Leandantic
 import Std.Http
+import Leanbolt.Docs
 
 namespace Leanbolt
 open Lean
@@ -27,8 +28,10 @@ abbrev ApiM := ExceptT ApiError IO
 
 structure Reply where
   status : Std.Http.Status
-  json : Json
+  json : Json := .null
   allow : List Std.Http.Method := []
+  /-- When set, the server sends this page instead of `json`. -/
+  html : Option String := none
 
 def Reply.error (status : Std.Http.Status) (detail : String) : Reply :=
   { status, json := Json.mkObj [("detail", .str detail)] }
@@ -172,7 +175,7 @@ private def route (method : Std.Http.Method) (template : String) (handler : h) [
     match c.prepare i with
     | .err errors =>
       let detail := Json.arr (errors.map fun e => e.toJson)
-      return ⟨.unprocessableEntity, Json.mkObj [("detail", detail)], []⟩
+      return { status := .unprocessableEntity, json := Json.mkObj [("detail", detail)] }
     | .ok invoke =>
       try
         match ← (invoke handler).run with
@@ -190,6 +193,8 @@ def delete (path : String) (handler : h) [Handler h] : Route := route .delete pa
 structure App where
   title : String := "leanbolt"
   version : String := "0.1.0"
+  openapiPath : Option String := some "/openapi.json"
+  docs : List Docs := [.swagger, .redoc, .scalar]
   routes : List Route
 
 end Leanbolt

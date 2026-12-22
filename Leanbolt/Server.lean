@@ -32,7 +32,9 @@ instance : Std.Http.Server.Handler CompiledApp where
     let mut response := Std.Http.Response.withStatus reply.status
     unless reply.allow.isEmpty do
       response := response.header! "Allow" (String.intercalate ", " (reply.allow.map toString))
-    response.json (Leandantic.JsonOutput.render reply.json)
+    match reply.html with
+    | some html => response.html html
+    | none => response.json (Leandantic.JsonOutput.render reply.json)
 
 def App.serve (app : App) (port : UInt16 := 8000)
     (host : Std.Net.IPv4Addr := .ofParts 127 0 0 1) : IO Std.Http.Server := do

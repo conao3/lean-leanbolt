@@ -26,7 +26,8 @@ HTTP services grow. `leanbolt` is a JSON HTTP API library for Lean 4 built on
 annotate ordinary Lean functions with an HTTP method and path, then register the
 functions you want to serve with `routes%`. The same `leandantic` models
 validate incoming requests, check serialized responses, and generate the OpenAPI
-3.1.0 document served at `/openapi.json`.
+3.1.0 document served at `/openapi.json`, with Swagger UI at `/docs`, ReDoc at
+`/redoc`, and Scalar at `/scalar`.
 
 ## Try the demo
 
@@ -63,7 +64,9 @@ On a fresh server, the `POST /items` call returns HTTP `201` with
 `GET /items?q=tea` returns HTTP `200` with
 `[{"id":1,"name":"green tea","quantity":1}]`. `GET /openapi.json` returns the
 OpenAPI 3.1.0 specification matching
-[scripts/inventory.openapi.json](scripts/inventory.openapi.json).
+[scripts/inventory.openapi.json](scripts/inventory.openapi.json). Open http://127.0.0.1:8000/docs, http://127.0.0.1:8000/redoc, or
+http://127.0.0.1:8000/scalar in a browser to read the same document as a web
+page.
 
 Next, send a request that violates two `leandantic` field constraints at once.
 
@@ -140,7 +143,7 @@ This server echoes the validated item on POST. It stores nothing. A GET for ID
   functions, you can also call `lookupItem 1` directly in Lean.
 - `routes% [create, lookupItem]` builds the route list at compile time, and
   `app.listen 8000` compiles the app, listens on `127.0.0.1` port `8000`, and
-  serves `/openapi.json` automatically.
+  serves `/openapi.json`, `/docs`, `/redoc`, and `/scalar` automatically.
 
 ## Request mapping
 
@@ -215,6 +218,26 @@ The plain functions `get`, `post`, `put`, `patch`, and `delete` also return
 wrappers. Use them when route paths are built dynamically or when you prefer
 plain values over attributes.
 
+### API documentation pages
+
+The `docs` field of `App` lists the documentation pages to serve, and
+`openapiPath` sets where the OpenAPI document lives. The defaults are
+`[.swagger, .redoc, .scalar]` and `some "/openapi.json"`.
+
+| Setting | Result |
+|---|---|
+| `docs := [.scalar "/api-docs"]` | Only Scalar, at `/api-docs` |
+| `docs := [.custom "/docs" render]` | Your own page, where `render : String → String → String` takes the title and the OpenAPI path and returns HTML |
+| `docs := []` | `/openapi.json` without documentation pages |
+| `openapiPath := some "/spec.json"` | The document at `/spec.json`, which every page then loads |
+| `openapiPath := none` with `docs := []` | Neither the document nor any page |
+
+The three built-in pages load their scripts from jsDelivr, so the browser needs
+internet access. Versions are pinned with integrity hashes: Swagger UI 5.36.0,
+ReDoc 3.4.2, and Scalar 1.89.0. ReDoc also loads its logo from `cdn.redoc.ly`.
+Built-in pages escape the title and path. A custom renderer receives both
+unescaped and must escape them itself.
+
 ### Validation, startup checks, and testing
 
 Supported endpoint attributes are `@[get "/path"]`, `@[post "/path"]`,
@@ -228,7 +251,10 @@ inputs, and conflicting routes, returning `Except String CompiledApp`. Both
 `App.serve` and `App.listen` run `App.compile` before opening a socket and
 throw an `IO` error if validation fails; call `app.compile` directly when you
 want to inspect errors or test in memory. `App.compile` reserves
-`/openapi.json`, rejects invalid or reserved header names (`content-type`,
+`openapiPath` and every `docs` path for all methods, so a user route on
+`/docs` fails until you move or remove that page. These paths must be distinct
+and cannot contain placeholders, and `docs` must be empty when `openapiPath` is
+`none`. It also rejects invalid or reserved header names (`content-type`,
 `authorization`, and `accept`), and sorts routes so literal paths take priority
 over capture paths of the same length. Because `Header "Authorization"` is
 reserved, handle authentication at a reverse proxy or use a custom application
@@ -245,14 +271,15 @@ routing failures:
 - HTTP `404`: unregistered paths, trailing slashes such as `/items/` when
   `/items` is registered, and empty path segments such as `//items`.
 - HTTP `405`: when a path matches one or more templates for other HTTP methods
-  (including non-`GET` requests to `/openapi.json`), `leanbolt` checks all
-  matching templates from most specific to least specific before rejecting and
-  includes an `Allow` header listing every supported method. `HEAD` and
+  (including non-`GET` requests to `/openapi.json` and the docs pages),
+  `leanbolt` checks all matching templates from most specific to least specific
+  before rejecting and includes an `Allow` header listing every supported method. `HEAD` and
   `OPTIONS` are not dispatched automatically and return `405` on matched paths
   or `404` otherwise.
-- `/openapi.json` is matched before user routes, so `GET /openapi.json` (and
-  `405` with `Allow: GET` for other methods) takes precedence over a
-  single-segment capture route such as `/{slug}`.
+- `/openapi.json` and the docs pages are matched before user routes, so
+  `GET /openapi.json` or `GET /docs` (and `405` with `Allow: GET` for other
+  methods) takes precedence over a single-segment capture route such as
+  `/{slug}`.
 
 On a compiled app, use `.openapi` and `.handle` to test routing, validation,
 and JSON responses without opening a socket. See [TestMain.lean](TestMain.lean)

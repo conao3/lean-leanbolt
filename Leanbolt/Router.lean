@@ -36,13 +36,37 @@ private structure Entry where
   segments : List Segment
   route : Route
 
-private def checkRoute (r : Route) : Except String Entry := do
+/-- A built-in `GET` page. It answers every method on its path, ahead of user routes. -/
+private structure Page where
+  segments : List Segment
+  reply : Reply
+
+private def staticPath (path : String) : Except String (List Segment) := do
+  let segments ← parseTemplate path
+  if let name :: _ := captureNames segments then
+    throw s!"Placeholder '{name}' is not allowed in a static path"
+  return segments
+
+private def builtinPages (app : App) : Except String (List Page) := do
+  let some specPath := app.openapiPath
+    | unless app.docs.isEmpty do throw "docs requires openapiPath (set 'docs := []' to disable both)"
+      return []
+  let specSegments ← (staticPath specPath).mapError fun msg => s!"openapiPath '{specPath}': {msg}"
+  let mut pages : List Page := [⟨specSegments, { status := .ok, json := OpenAPI.document app }⟩]
+  for d in app.docs do
+    let segments ← (staticPath d.path).mapError fun msg => s!"docs '{d.path}': {msg}"
+    if segments == specSegments then throw s!"docs '{d.path}': Path already used by openapiPath"
+    if pages.any (·.segments == segments) then throw s!"docs '{d.path}': Duplicate docs path"
+    pages := pages ++ [⟨segments, { status := .ok, html := some (d.ui.render app.title specPath) }⟩]
+  return pages
+
+private def checkRoute (pages : List Page) (r : Route) : Except String Entry := do
   unless [.get, .post, .put, .patch, .delete].contains r.method do
     throw s!"Unsupported method '{r.method}' (expected GET, POST, PUT, PATCH or DELETE)"
   unless [Std.Http.Status.ok, .created, .accepted].contains r.status do
     throw s!"Unsupported success status {r.status.toCode} (expected 200, 201 or 202)"
-  if r.template == "/openapi.json" then throw "Reserved path '/openapi.json'"
   let segments ← parseTemplate r.template
+  if pages.any (·.segments == segments) then throw s!"Reserved path '{r.template}'"
   let captures := captureNames segments
   let mut keys := []
   for p in r.params do
@@ -128,15 +152,17 @@ private def checkPair (a b : Entry) : Except String Unit := do
 structure CompiledApp where
   private mk ::
   private entries : List Entry
+  private pages : List Page
   openapi : Json
 
 def App.compile (app : App) : Except String CompiledApp := do
+  let pages ← builtinPages app
   let mut entries := []
   for r in app.routes do
-    let e ← (checkRoute r).mapError fun msg => s!"{r.method} {r.template}: {msg}"
+    let e ← (checkRoute pages r).mapError fun msg => s!"{r.method} {r.template}: {msg}"
     for other in entries do checkPair e other
     entries := e :: entries
-  return ⟨prioritize entries, OpenAPI.document app⟩
+  return ⟨prioritize entries, pages, OpenAPI.document app⟩
 
 private def bindPath (segments : List Segment) (path : List String) : Option Pairs := do
   guard (segments.length == path.length)
@@ -199,9 +225,9 @@ def CompiledApp.handle (app : CompiledApp) (request : Std.Http.Request.Head)
   unless request.uri.path.absolute do return badURI
   let some path := request.uri.path.segments.toList.mapM decodeSegment | return badURI
   let some query := decodeQuery request.uri | return badURI
-  if path == ["openapi.json"] then
+  if let some page := app.pages.find? fun p => (bindPath p.segments path).isSome then
     if request.method != .get then return wrongMethod [.get]
-    return { status := .ok, json := app.openapi }
+    return page.reply
   let mut allow : List Std.Http.Method := []
   for entry in app.entries do
     if let some bindings := bindPath entry.segments path then

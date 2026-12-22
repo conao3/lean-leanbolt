@@ -61,6 +61,91 @@ def checkRoutes : IO Unit := do
   requireOk (rootReply.status == .ok && rootReply.json == .str "static") "Root route '/' failed"
   IO.println s!"Rejected {invalid.length} invalid route sets with verified diagnostics"
 
+def isPage (reply : Reply) (needles : List String) : Bool :=
+  reply.status == .ok && reply.html.any fun html => needles.all fun s => html.contains s
+
+def checkDocs : IO Unit := do
+  let request := fun (app : CompiledApp) (m : Std.Http.Method) (url : String) =>
+    app.handle { method := m, version := .v11, uri := .originForm! url }
+  let expect404 := fun (app : CompiledApp) (urls : List String) =>
+    for url in urls do
+      requireOk ((← request app .get url).status == .notFound) s!"Expected 404 for {url}"
+
+  let app ← IO.ofExcept (App.compile { title := "Inventory", routes := [get "/{s}" echo] })
+  for (url, needles) in [
+    ("/docs", ["swagger-ui-dist@5.36.0/swagger-ui-bundle.js", "url: \"/openapi.json\""]),
+    ("/redoc", ["redoc@3.4.2/bundles/redoc.standalone.js", "spec-url=\"/openapi.json\""]),
+    ("/scalar", ["@scalar/api-reference@1.89.0/", "url: \"/openapi.json\""])
+  ] do
+    requireOk (isPage (← request app .get url) ("<title>Inventory</title>" :: needles)) s!"GET {url}"
+    for m in [Std.Http.Method.post, .put, .delete, .head] do
+      let r ← request app m url
+      requireOk (r.status == .methodNotAllowed && r.allow == [.get] && r.html.isNone)
+        s!"{m} {url} expected 405 Allow: GET"
+  requireOk ((← request app .get "/other").json == .str "other") "Capture route beside docs failed"
+  requireOk ((app.openapi.getObjVal? "paths").toOption.any fun paths =>
+    !paths.compress.contains "docs") "Docs pages leaked into the OpenAPI document"
+
+  let moved ← IO.ofExcept (App.compile {
+    openapiPath := some "/spec.json"
+    docs := [.scalar "/api-docs", .swagger "/", .custom "/custom" fun title url => s!"{title}|{url}"]
+    title := "A&B"
+    routes := [get "/docs" staticValue, post "/openapi.json" staticValue]
+  })
+  requireOk (isPage (← request moved .get "/api-docs") ["@scalar/", "\"/spec.json\""]) "Moved Scalar"
+  requireOk (isPage (← request moved .get "/") ["swagger-ui", "\"/spec.json\""]) "Swagger UI at root"
+  requireOk ((← request moved .get "/custom").html == some "A&B|/spec.json") "Custom renderer"
+  requireOk ((← request moved .get "/spec.json").json == moved.openapi) "Moved OpenAPI document"
+  requireOk ((← request moved .post "/spec.json").allow == [.get]) "POST /spec.json expected Allow: GET"
+  requireOk ((← request moved .get "/docs").json == .str "static") "User route on a released docs path"
+  requireOk ((← request moved .post "/openapi.json").json == .str "static") "Released OpenAPI path"
+  expect404 moved ["/redoc", "/scalar"]
+
+  let specOnly ← IO.ofExcept (App.compile { docs := [], routes := [] })
+  requireOk ((← request specOnly .get "/openapi.json").json == specOnly.openapi) "Spec without docs"
+  expect404 specOnly ["/docs", "/redoc", "/scalar"]
+  let bare ← IO.ofExcept (App.compile { openapiPath := none, docs := [], routes := [] })
+  expect404 bare ["/openapi.json", "/docs", "/redoc", "/scalar"]
+
+  let hostile := "</script><script>&\"'\\"
+  let escaped := "&lt;/script&gt;&lt;script&gt;&amp;&quot;&#39;\\"
+  for ui in [DocsUI.swagger, .redoc, .scalar] do
+    let html := ui.render hostile "/openapi.json"
+    requireOk (html.contains s!"<title>{escaped}</title>" && !html.contains hostile) "Title escaping"
+    let html := ui.render "x" hostile
+    requireOk (!html.contains hostile && !html.contains "</script><script>&") "Spec URL escaping"
+  requireOk ((DocsUI.redoc.render "x" hostile).contains s!"spec-url=\"{escaped}\"") "Attribute escaping"
+  for ui in [DocsUI.swagger, .scalar] do
+    requireOk ((ui.render "x" hostile).contains r#"url: "\u003c/script>\u003cscript>&\"'\\","#)
+      "JavaScript string escaping"
+  let xss ← IO.ofExcept (App.compile { title := "<script>&\"", routes := [] })
+  for url in ["/docs", "/redoc", "/scalar"] do
+    requireOk (isPage (← request xss .get url) ["<title>&lt;script&gt;&amp;&quot;</title>"])
+      s!"Title escaping on {url}"
+
+  let invalid : List (App × String) := [
+    ({ routes := [get "/docs" staticValue] }, "GET /docs: Reserved path '/docs'"),
+    ({ routes := [post "/redoc" staticValue] }, "POST /redoc: Reserved path '/redoc'"),
+    ({ openapiPath := some "/spec.json", routes := [get "/spec.json" staticValue] },
+      "Reserved path '/spec.json'"),
+    ({ docs := [.swagger, .redoc "/docs"], routes := [] }, "docs '/docs': Duplicate docs path"),
+    ({ docs := [.scalar "/openapi.json"], routes := [] }, "Path already used by openapiPath"),
+    ({ docs := [.swagger "/docs/{id}"], routes := [] }, "Placeholder 'id' is not allowed"),
+    ({ docs := [.swagger "docs"], routes := [] }, "docs 'docs': Expected an absolute path"),
+    ({ docs := [.swagger "/a/../docs"], routes := [] }, "Invalid segment '..'"),
+    ({ docs := [.swagger "/docs/"], routes := [] }, "Invalid segment ''"),
+    ({ openapiPath := some "/{spec}", routes := [] }, "openapiPath '/{spec}': Placeholder 'spec'"),
+    ({ openapiPath := some "/./spec", routes := [] }, "Invalid segment '.'"),
+    ({ openapiPath := none, routes := [] }, "docs requires openapiPath")
+  ]
+  for (app, expected) in invalid do
+    match app.compile with
+    | .ok _ => throw (IO.userError s!"Accepted invalid docs settings (expected '{expected}')")
+    | .error msg =>
+      requireOk (msg.contains expected)
+        s!"Unexpected docs error '{msg}' (expected substring '{expected}')"
+  IO.println s!"Docs pages passed and {invalid.length} invalid docs settings were rejected"
+
 def update (calls : IO.Ref Nat) (id : Path "id" Nat) (q : Query "limit" Int)
     (active : Header "X-Active" Bool) (body : Body Payload) : IO String := do
   calls.modify (· + 1)
@@ -471,5 +556,6 @@ def checkDecorators : IO Unit := do
 
 def main : IO Unit := do
   checkRoutes
+  checkDocs
   checkHandlers
   checkDecorators
