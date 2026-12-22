@@ -44,15 +44,16 @@ private def checkRoute (r : Route) : Except String Entry := do
   let captures := captureNames segments
   let mut keys := []
   for p in r.params do
-    let key := (p.source, p.name)
+    let norm := if p.source == .header then p.name.toLower else p.name
+    let key := (p.source, norm)
     if keys.contains key then throw s!"Duplicate {p.source.key} {p.name}"
     keys := key :: keys
     match p.source with
     | .body =>
       if r.method == .get || r.method == .delete then throw "Unexpected body"
     | .header =>
-      if (Std.Http.Header.Name.ofString? p.name).map (·.value) != some p.name ||
-          ["content-type", "authorization", "accept"].contains p.name then
+      if (Std.Http.Header.Name.ofString? norm).map (·.value) != some norm ||
+          ["content-type", "authorization", "accept"].contains norm then
         throw s!"Invalid or reserved header {p.name}"
     | .query => unless validName p.name do throw "Invalid query name"
     | .path => unless captures.contains p.name do throw s!"Unknown path parameter {p.name}"
@@ -137,9 +138,43 @@ private def bindPath (segments : List Segment) (path : List String) : Option Pai
       bindings := (n, s) :: bindings
   return bindings
 
+private def hasNul (s : String) : Bool :=
+  s.contains (Char.ofNat 0)
+
+private def decodeSegment (seg : Std.Http.URI.EncodedSegment) : Option String := do
+  let s ← seg.decode
+  guard (!hasNul s)
+  return s
+
 private def decodeQuery (uri : Std.Http.RequestTarget) : Option Pairs :=
   uri.query.toArray.toList.mapM fun (k, v) => do
-    return (← k.decode, ← v.elim (some "") (·.decode))
+    let key ← k.decode
+    let val ← v.elim (some "") (·.decode)
+    guard (!hasNul key && !hasNul val)
+    return (key, val)
+
+private def validJsonContentType (headers : Pairs) : Bool :=
+  match headers.filterMap fun (k, v) => if k == "content-type" then some v else none with
+  | [raw] =>
+    match raw.splitOn ";" with
+    | [] => false
+    | media :: params =>
+      media.trimAscii.toString.toLower == "application/json" &&
+      params.all fun param =>
+        match param.trimAscii.toString.splitOn "=" with
+        | [] => true
+        | k :: vs =>
+          if k.trimAscii.toString.toLower != "charset" then true
+          else match vs with
+            | [] => false
+            | _ =>
+              let v := (String.intercalate "=" vs).trimAscii.toString
+              let v :=
+                if v.length ≥ 2 && v.startsWith "\"" && v.endsWith "\"" then
+                  ((v.drop 1).dropEnd 1).toString
+                else v
+              v.trimAscii.toString.toLower == "utf-8"
+  | _ => false
 
 def tooLarge : Reply := .error .payloadTooLarge "Request body too large"
 
@@ -151,24 +186,27 @@ def CompiledApp.handle (app : CompiledApp) (request : Std.Http.Request.Head)
   if exceedsLimit maxBodyBytes 0 bytes.size then return tooLarge
   let badURI := Reply.error .badRequest "Invalid request target"
   unless request.uri.path.absolute do return badURI
-  let some path := request.uri.path.segments.toList.mapM (·.decode) | return badURI
+  let some path := request.uri.path.segments.toList.mapM decodeSegment | return badURI
   let some query := decodeQuery request.uri | return badURI
   if path == ["openapi.json"] then
     if request.method != .get then return wrongMethod [.get]
     return { status := .ok, json := app.openapi }
+  let mut allow : List Std.Http.Method := []
   for entry in app.entries do
     if let some bindings := bindPath entry.segments path then
-      let group := app.entries.filter (·.segments == entry.segments)
-      let some target := group.find? (·.route.method == request.method)
-        | return wrongMethod (group.map (·.route.method))
-      let headers := request.headers.toList.map fun (k, v) => (k.value, toString v)
-      if target.route.params.any (·.source == .body) then
-        let types := headers.filterMap fun (k, v) => if k == "content-type" then some v else none
-        let media := types.map fun s => (s.takeWhile (· != ';')).trimAscii.toString.toLower
-        unless media == ["application/json"] do
-          return .error .unsupportedMediaType "Expected application/json"
-      let some body := String.fromUTF8? bytes | return .error .badRequest "Invalid UTF-8"
-      return ← target.route.run ⟨bindings, query, headers, body⟩
+      if entry.route.method == request.method then
+        let headers := request.headers.toList.map fun (k, v) => (k.value, toString v)
+        let mut body := ""
+        if entry.route.params.any (·.source == .body) then
+          unless validJsonContentType headers do
+            return .error .unsupportedMediaType "Expected application/json"
+          let some decoded := String.fromUTF8? bytes
+            | return .error .badRequest "Invalid UTF-8"
+          body := decoded
+        return ← entry.route.run ⟨bindings, query, headers, body⟩
+      unless allow.contains entry.route.method do
+        allow := allow ++ [entry.route.method]
+  unless allow.isEmpty do return wrongMethod allow
   return .error .notFound "Not found"
 
 end Leanbolt
