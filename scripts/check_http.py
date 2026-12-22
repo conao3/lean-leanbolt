@@ -1,6 +1,7 @@
 import json
 import select
 import subprocess
+from difflib import unified_diff
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -42,6 +43,15 @@ def check_api(port):
 
     spec = request("GET", "/openapi.json", 200)
     validate(spec)
+    snapshot = Path(__file__).with_name("inventory.openapi.json")
+    expected = json.loads(snapshot.read_text())
+    if spec != expected:
+        diff = unified_diff(
+            json.dumps(expected, indent=2, sort_keys=True).splitlines(),
+            json.dumps(spec, indent=2, sort_keys=True).splitlines(),
+            fromfile=snapshot.name, tofile="/openapi.json", lineterm="",
+        )
+        raise AssertionError("Inventory OpenAPI contract changed\n" + "\n".join(diff))
     assert spec["openapi"] == "3.1.0"
     paths = spec["paths"]
     by_id = "/items/{id}"

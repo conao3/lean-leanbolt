@@ -1,0 +1,115 @@
+import Leanbolt.Router
+import Lean
+
+namespace Leanbolt
+open Lean Meta Elab Term
+
+private structure Endpoint where
+  verb : Name
+  path : String
+  captures : List String
+  status : Name
+  deriving Inhabited
+
+syntax (name := httpEndpoint) (&"get" <|> &"post" <|> &"put" <|> &"patch" <|> &"delete")
+  str (num)? : attr
+
+private initialize endpoints : ParametricAttribute Endpoint ← do
+  let ext ← registerParametricAttributeExt (α := Endpoint) `Leanbolt.endpoints
+  registerParametricAttributeForExt (ext := ext) {
+    name := `httpEndpoint
+    descr := "Attach an HTTP method and path to a leanbolt handler"
+    getParam := fun decl stx => do
+      if (ParametricAttribute.getParamFromExt? ext false (← getEnv) decl).isSome then
+        throwErrorAt stx "Only one HTTP method can be attached to {decl}"
+      let verb ← match stx[0][0].getAtomVal with
+        | "get" => pure ``Leanbolt.get
+        | "post" => pure ``Leanbolt.post
+        | "put" => pure ``Leanbolt.put
+        | "patch" => pure ``Leanbolt.patch
+        | "delete" => pure ``Leanbolt.delete
+        | _ => throwErrorAt stx "Unknown HTTP method"
+      let some path := stx[1].isStrLit? | throwErrorAt stx "Expected a literal path"
+      let captures ← match templateParameters path with
+        | .ok names => pure names
+        | .error msg => throwErrorAt stx[1] "{msg} in {path}"
+      unless captures.eraseDups == captures do throwErrorAt stx[1] "Repeated placeholder in {path}"
+      let status ← match stx[2].getOptional? with
+        | none => pure ``Std.Http.Status.ok
+        | some code => do
+          unless verb == ``Leanbolt.post do throwErrorAt code "Only POST accepts a status"
+          match code.isNatLit? with
+          | some 200 => pure ``Std.Http.Status.ok
+          | some 201 => pure ``Std.Http.Status.created
+          | some 202 => pure ``Std.Http.Status.accepted
+          | _ => throwErrorAt code "Expected 200, 201 or 202"
+      return { verb, path, captures, status }
+  }
+
+private def inputType (e : Endpoint) (n : Name) (ty : Expr) : MetaM Expr := do
+  if (← synthInstance? (mkApp (mkConst ``Extract) ty)).isSome then return ty
+  let key := mkStrLit n.toString
+  if e.captures.contains n.toString then
+    unless (← synthInstance? (mkApp (mkConst ``ParamCodec) ty)).isSome do
+      throwError "No path codec for '{n}' of type {ty}"
+    return mkApp2 (mkConst ``Path) key ty
+  let query := mkApp2 (mkConst ``Query) key ty
+  if (← synthInstance? (mkApp (mkConst ``Extract) query)).isSome then return query
+  if (← synthInstance? (mkApp (mkConst ``Leandantic.Model) ty)).isSome then
+    return mkApp (mkConst ``Body) ty
+  throwError "Cannot infer HTTP input '{n}' of type {ty}. Use an explicit wrapper or supply the store to routes%"
+
+private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (remaining : List String)
+    (hasBody : Bool) : MetaM Expr := do
+  match args with
+  | [] =>
+    if let key :: _ := remaining then
+      throwError "Missing path argument '{key}' for {e.path}"
+    return fn
+  | x :: xs =>
+    let d ← x.fvarId!.getDecl
+    unless d.binderInfo.isExplicit && !d.type.hasFVar do
+      throwError "Expected a nondependent explicit argument at '{d.userName}'"
+    let ty ← inputType e d.userName d.type
+    let head ← whnf ty
+    let mut rest := remaining
+    if head.isAppOf ``Path then
+      let .lit (.strVal key) ← whnf head.getAppArgs[0]!
+        | throwError "Expected a literal Path name"
+      unless rest.contains key do throwError "Unexpected or repeated Path '{key}' for {e.path}"
+      rest := rest.erase key
+    let body := head.isAppOf ``Body
+    if body && hasBody then throwError "Only one request body is allowed"
+    if body && (e.verb == ``Leanbolt.get || e.verb == ``Leanbolt.delete) then
+      throwError "GET and DELETE do not accept a request body"
+    withLocalDeclD d.userName ty fun wrapped => do
+      let value := if ty == d.type then wrapped else mkProj head.getAppFn.constName! 0 wrapped
+      let result ← adapt e (mkApp fn value) xs rest (hasBody || body)
+      mkLambdaFVars #[wrapped] result
+
+private def makeRoute (id : Ident) (store : Option Syntax) : TermElabM Expr := withRef id do
+  let name ← realizeGlobalConstNoOverloadWithInfo id
+  let some e := endpoints.getParam? (← getEnv) name
+    | throwError "Missing HTTP attribute on {name}"
+  let mut fn ← mkConstWithFreshMVarLevels name
+  if let some arg := store then
+    let .forallE _ domain _ .default ← inferType fn
+      | throwError "{name} does not take a store"
+    fn := mkApp fn (← elabTermEnsuringType arg domain)
+  let handler ← forallTelescope (← inferType fn) fun args _ =>
+    adapt e fn args.toList e.captures false
+  let args := #[none, some (mkStrLit e.path), some handler, none]
+  let args := if e.verb == ``Leanbolt.post then args.push (some (mkConst e.status)) else args
+  mkAppOptM e.verb args
+
+private def makeRoutes (ids : Array Ident) (store : Option Syntax) : TermElabM Expr := do
+  let routes ← ids.mapM (makeRoute · store)
+  mkListLit (mkConst ``Route) routes.toList
+
+elab "routes% " "[" ids:ident,* "]" : term =>
+  makeRoutes ids.getElems none
+
+elab "routes% " store:term:max "[" ids:ident,* "]" : term =>
+  makeRoutes ids.getElems (some store)
+
+end Leanbolt

@@ -14,29 +14,28 @@ model Item (strict := true, extra := .forbid) where
 
 abbrev Store := Std.Mutex (Array Item)
 
-def create (store : Store) (body : Body NewItem) : IO Item :=
+@[post "/items" 201]
+def create (store : Store) (body : NewItem) : IO Item :=
   store.atomically do
     let items ← getThe (Array Item)
-    let item : Item := ⟨⟨items.size + 1, by exact Nat.succ_pos _⟩, body.val.name, body.val.quantity⟩
+    let item : Item := ⟨⟨items.size + 1, by exact Nat.succ_pos _⟩, body.name, body.quantity⟩
     set (items.push item)
     return item
 
-def findItem (store : Store) (id : Path "id" Nat) : ApiM Item := do
+@[get "/items/{id}"]
+def findItem (store : Store) (id : Nat) : ApiM Item := do
   let items ← store.atomically (getThe (Array Item))
-  let some item := items.find? (·.id.val == id.val) | throw (.notFound "Item not found")
+  let some item := items.find? (·.id.val == id) | throw (.notFound "Item not found")
   return item
 
-def listItems (store : Store) (q : Query "q" (Option String)) : IO (List Item) := do
+@[get "/items"]
+def listItems (store : Store) (q : Option String) : IO (List Item) := do
   let items ← store.atomically (getThe (Array Item))
-  return items.toList.filter fun item => q.val.all fun s => item.name.val.contains s
+  return items.toList.filter fun item => q.all fun s => item.name.val.contains s
 
 def app (store : Store) : App := {
   title := "Inventory"
-  routes := [
-    post "/items" (create store) (status := .created),
-    get "/items/{id}" (findItem store),
-    get "/items" (listItems store)
-  ]
+  routes := routes% store [create, findItem, listItems]
 }
 
 def main (args : List String) : IO Unit := do

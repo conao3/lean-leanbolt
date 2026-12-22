@@ -22,6 +22,14 @@ private def parseTemplate (path : String) : Except String (List Segment) := do
     unless validName part && part != "." && part != ".." do throw s!"Invalid segment '{part}'"
     return .literal part
 
+private def captureNames (segments : List Segment) : List String :=
+  segments.filterMap fun
+    | .capture n => some n
+    | _ => none
+
+def templateParameters (path : String) : Except String (List String) :=
+  captureNames <$> parseTemplate path
+
 private structure Entry where
   segments : List Segment
   route : Route
@@ -32,9 +40,7 @@ private def checkRoute (r : Route) : Except String Entry := do
     throw "Expected a JSON success status (200, 201 or 202)"
   if r.template == "/openapi.json" then throw "Reserved path"
   let segments ← parseTemplate r.template
-  let captures := segments.filterMap fun
-    | .capture n => some n
-    | _ => none
+  let captures := captureNames segments
   let mut keys := []
   for p in r.params do
     let key := (p.source, p.name)
