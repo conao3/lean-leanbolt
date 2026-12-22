@@ -1,0 +1,9 @@
+no_auto_install: true
+pre-commit:
+  commands:
+    check:
+      run: nix develop --command make check
+pre-push:
+  commands:
+    structure:
+      run: make check-stack

@@ -1,3 +1,4 @@
+import Leanbolt.BodyLimit
 import Leanbolt.OpenAPI
 
 namespace Leanbolt
@@ -63,6 +64,41 @@ private def checkRoute (r : Route) : Except String Entry := do
 private def specificity (segments : List Segment) : Nat :=
   segments.countP fun | .literal _ => true | _ => false
 
+private def prioritize (entries : List Entry) : List Entry :=
+  entries.mergeSort fun a b => specificity a.segments >= specificity b.segments
+
+private theorem prioritize_perm (entries : List Entry) :
+    (prioritize entries).Perm entries :=
+  List.mergeSort_perm _ _
+
+private theorem fixed_first (entries : List Entry) :
+    (prioritize entries).Pairwise fun a b =>
+      a.segments.length = b.segments.length →
+      (∀ n, Segment.capture n ∉ b.segments) →
+      (∀ n, Segment.capture n ∉ a.segments) := by
+  have sorted : (prioritize entries).Pairwise fun a b =>
+      specificity a.segments ≥ specificity b.segments := by
+    unfold prioritize
+    apply List.Pairwise.imp (fun h => of_decide_eq_true h)
+    apply List.pairwise_mergeSort
+    · intro a b c
+      simp only [decide_eq_true_eq]
+      omega
+    · intro a b
+      simp only [Bool.or_eq_true, decide_eq_true_eq]
+      omega
+  refine sorted.imp ?_
+  intro a b order len fixed n mem
+  have full : specificity b.segments = b.segments.length := by
+    apply List.countP_eq_length.mpr
+    intro seg h
+    cases seg with
+    | literal _ => rfl
+    | capture name => exact (fixed name h).elim
+  have upper : specificity a.segments ≤ a.segments.length := List.countP_le_length
+  have eq : specificity a.segments = a.segments.length := by omega
+  exact Bool.false_ne_true (List.countP_eq_length.mp eq _ mem)
+
 private def checkPair (a b : Entry) : Except String Unit := do
   if a.segments.length != b.segments.length then return
   let mut more := false
@@ -88,8 +124,7 @@ def App.compile (app : App) : Except String CompiledApp := do
     let e ← (checkRoute r).mapError fun msg => s!"{r.method} {r.template}: {msg}"
     for other in entries do checkPair e other
     entries := e :: entries
-  let sorted := entries.mergeSort fun a b => specificity a.segments >= specificity b.segments
-  return ⟨sorted, OpenAPI.document app⟩
+  return ⟨prioritize entries, OpenAPI.document app⟩
 
 private def bindPath (segments : List Segment) (path : List String) : Option Pairs := do
   guard (segments.length == path.length)
@@ -113,7 +148,7 @@ private def wrongMethod (methods : List Std.Http.Method) : Reply :=
 
 def CompiledApp.handle (app : CompiledApp) (request : Std.Http.Request.Head)
     (bytes : ByteArray := .empty) : IO Reply := do
-  if bytes.size > maxBodyBytes then return tooLarge
+  if exceedsLimit maxBodyBytes 0 bytes.size then return tooLarge
   let badURI := Reply.error .badRequest "Invalid request target"
   unless request.uri.path.absolute do return badURI
   let some path := request.uri.path.segments.toList.mapM (·.decode) | return badURI

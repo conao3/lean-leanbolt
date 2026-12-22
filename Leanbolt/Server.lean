@@ -6,7 +6,7 @@ open Std.Async
 private def receive (stream : Std.Http.Body.Stream) : ContextAsync (Option ByteArray) := do
   let mut bytes := ByteArray.empty
   for chunk in stream do
-    if bytes.size + chunk.data.size > maxBodyBytes then return none
+    if exceedsLimit maxBodyBytes bytes.size chunk.data.size then return none
     bytes := bytes ++ chunk.data
   return some bytes
 

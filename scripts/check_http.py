@@ -94,11 +94,14 @@ def check_api(port):
         request("POST", "/items", 422, raw)
     request("POST", "/items", 400, b"\xff")
     request("POST", "/items", 415, "{}", "text/plain")
-    request("POST", "/items", 413, b" " * (1024 * 1024 + 1))
+    boundary = b'{"name":"limit"}'.ljust(1024 * 1024)
+    third = request("POST", "/items", 201, boundary)
+    assert third == {"id": 3, "name": "limit", "quantity": 1}
+    request("POST", "/items", 413, boundary + b" ")
     request("POST", "/items", 413, iter([b" " * 65536] * 17))
     request("DELETE", "/items", 405)
     request("GET", "/unknown", 404)
-    assert request("GET", "/items", 200) == [first, second]
+    assert request("GET", "/items", 200) == [first, second, third]
     print("HTTP and OpenAPI checks passed")
 
 
