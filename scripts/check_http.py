@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import select
 import subprocess
@@ -10,11 +11,43 @@ from openapi_spec_validator import validate
 
 DEMO = Path(__file__).resolve().parents[1] / ".lake/build/bin/leanbolt-demo"
 
+ERROR_SCHEMA = {
+    "type": "object",
+    "required": ["detail"],
+    "properties": {"detail": {"type": "string"}},
+    "additionalProperties": False,
+}
+
+
+def check_cli():
+    for flag in ["--help", "-h"]:
+        res = subprocess.run([DEMO, flag], capture_output=True, text=True, timeout=10, check=False)
+        assert res.returncode == 0, (flag, res.returncode, res.stderr)
+        assert "Usage: leanbolt-demo [port]" in res.stdout, res.stdout
+    for bad_args, snippet in [
+        (["8000", "9000"], "Usage: leanbolt-demo [port]"),
+        (["abc"], "0-65535"),
+        (["70000"], "0-65535"),
+    ]:
+        res = subprocess.run([DEMO, *bad_args], capture_output=True, text=True, timeout=10, check=False)
+        assert res.returncode != 0, bad_args
+        assert snippet in res.stderr, (bad_args, res.stderr)
+
 
 def check_api(port):
     paths = {}
+    error_validator = Draft202012Validator(ERROR_SCHEMA)
 
-    def request(method, url, expected, data=None, media="application/json", template=None):
+    def request(
+        method,
+        url,
+        expected,
+        data=None,
+        media="application/json",
+        template=None,
+        allow=None,
+        return_codes=False,
+    ):
         headers = {"Content-Type": media} if data is not None else {}
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         try:
@@ -33,11 +66,18 @@ def check_api(port):
             entry = responses.get(str(expected)) or responses["default"]
             schema = entry["content"]["application/json"]["schema"]
             Draft202012Validator(schema).validate(value)
+        elif expected >= 400 and expected != 422:
+            error_validator.validate(value)
         if expected == 405:
-            assert set(map(str.strip, response.headers["Allow"].split(","))) == {"GET", "POST"}
+            assert allow is not None, f"Missing allow expectation for 405 on {method} {url}"
+            assert set(map(str.strip, response.headers["Allow"].split(","))) == set(allow)
+        elif allow is not None:
+            assert set(map(str.strip, response.headers["Allow"].split(","))) == set(allow)
         if expected == 422:
             assert value["detail"]
             assert all(set(e) == {"loc", "code", "msg"} for e in value["detail"])
+            if return_codes:
+                return [e["code"] for e in value["detail"]]
             return [e["loc"] for e in value["detail"]]
         return value
 
@@ -53,6 +93,7 @@ def check_api(port):
         )
         raise AssertionError("Inventory OpenAPI contract changed\n" + "\n".join(diff))
     assert spec["openapi"] == "3.1.0"
+    request("POST", "/openapi.json", 405, allow={"GET"})
     paths = spec["paths"]
     by_id = "/items/{id}"
     assert set(paths["/items"]) == {"get", "post"}
@@ -92,27 +133,82 @@ def check_api(port):
         assert locs == [["body", field] for field in fields], locs
     for raw in ["", "{oops", '{"name":"a","name":"b"}']:
         request("POST", "/items", 422, raw)
+    assert request("POST", "/items", 422, "[" * 129 + "]" * 129, return_codes=True) == ["json_too_deep"]
+    assert request(
+        "POST", "/items", 422, '{"name":"x","quantity":1e401}', return_codes=True
+    ) == ["json_exponent_too_large"]
     request("POST", "/items", 400, b"\xff")
     request("POST", "/items", 415, "{}", "text/plain")
+    request("POST", "/items", 415, "{}", "application/json; charset=iso-8859-1")
     boundary = b'{"name":"limit"}'.ljust(1024 * 1024)
     third = request("POST", "/items", 201, boundary)
     assert third == {"id": 3, "name": "limit", "quantity": 1}
     request("POST", "/items", 413, boundary + b" ")
     request("POST", "/items", 413, iter([b" " * 65536] * 17))
-    request("DELETE", "/items", 405)
+    request("DELETE", "/items", 405, allow={"GET", "POST"})
+    request("DELETE", "/items/1", 405, template=by_id, allow={"GET"})
     request("GET", "/unknown", 404)
     assert request("GET", "/items", 200) == [first, second, third]
+
+    # Keep-alive connection state after a 413 response
+    conn = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("POST", "/items", boundary + b" ", {"Content-Type": "application/json"})
+        too_large = conn.getresponse()
+        too_large_body = json.loads(too_large.read())
+        assert too_large.status == 413
+        assert too_large.headers.get_content_type() == "application/json"
+        error_validator.validate(too_large_body)
+        conn.request("GET", "/items/1")
+        follow_up = conn.getresponse()
+        follow_up_body = json.loads(follow_up.read())
+        assert follow_up.status == 200
+        assert follow_up_body == first
+    finally:
+        conn.close()
+
+    # Concurrent POST /items across worker threads
+    def post_concurrent(idx):
+        c = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            payload = json.dumps({"name": f"batch-{idx}", "quantity": idx}).encode()
+            c.request("POST", "/items", payload, {"Content-Type": "application/json"})
+            resp = c.getresponse()
+            body = json.loads(resp.read())
+            assert resp.status == 201, body
+            return body
+        finally:
+            c.close()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        created = list(pool.map(post_concurrent, range(1, 13)))
+    created_ids = [item["id"] for item in created]
+    assert len(set(created_ids)) == 12, created_ids
+    assert set(created_ids) == set(range(4, 16)), created_ids
+    all_items = request("GET", "/items", 200)
+    assert len(all_items) == 15
+    assert [item["id"] for item in all_items] == list(range(1, 16))
     print("HTTP and OpenAPI checks passed")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run with Python assertions enabled")
-    with subprocess.Popen([DEMO, "0"], stdout=subprocess.PIPE) as server:
+    if not DEMO.is_file():
+        raise SystemExit(f"{DEMO} not found. Run 'lake build leanbolt-demo' first.")
+    check_cli()
+    with subprocess.Popen([DEMO, "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as server:
         try:
             if not select.select([server.stdout], [], [], 10)[0]:
-                raise TimeoutError("No port from leanbolt-demo")
-            check_api(int(server.stdout.readline()))
+                code = server.poll()
+                err = server.stderr.read() if code is not None else ""
+                raise TimeoutError(f"No port from leanbolt-demo (exit={code}): {err.strip()}")
+            line = server.stdout.readline().strip()
+            if not line:
+                code = server.poll()
+                err = server.stderr.read()
+                raise RuntimeError(f"leanbolt-demo exited before printing port (exit={code}): {err.strip()}")
+            check_api(int(line))
         finally:
             server.terminate()
             try:

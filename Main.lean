@@ -39,8 +39,16 @@ def app (store : Store) : App := {
 }
 
 def main (args : List String) : IO Unit := do
-  let some port := (args.headD "8000").toNat? | throw (IO.userError "Invalid port")
-  if port > 65535 then throw (IO.userError "Invalid port")
+  if args == ["--help"] || args == ["-h"] then
+    IO.println "Usage: leanbolt-demo [port]"
+    return
+  if args.length > 1 then
+    throw (IO.userError "Too many arguments (Usage: leanbolt-demo [port])")
+  let rawPort := args.headD "8000"
+  let some port := rawPort.toNat?
+    | throw (IO.userError s!"Invalid port '{rawPort}' (expected an integer in 0-65535)")
+  if port > 65535 then
+    throw (IO.userError s!"Invalid port '{rawPort}' (expected an integer in 0-65535)")
   let store ← Std.Mutex.new #[]
   let server ← (app store).serve port.toUInt16
   let some addr := server.localAddr | throw (IO.userError "No local address")
