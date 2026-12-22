@@ -187,4 +187,9 @@ def put (path : String) (handler : h) [Handler h] : Route := route .put path han
 def patch (path : String) (handler : h) [Handler h] : Route := route .patch path handler .ok
 def delete (path : String) (handler : h) [Handler h] : Route := route .delete path handler .ok
 
+structure App where
+  title : String := "leanbolt"
+  version : String := "0.1.0"
+  routes : List Route
+
 end Leanbolt

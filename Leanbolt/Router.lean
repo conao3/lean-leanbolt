@@ -1,4 +1,5 @@
 import Leanbolt.BodyLimit
+import Leanbolt.Handler
 import Leanbolt.OpenAPI
 
 namespace Leanbolt
@@ -18,7 +19,7 @@ private def parseTemplate (path : String) : Except String (List Segment) := do
   ((path.drop 1).toString.splitOn "/").mapM fun part => do
     if part.startsWith "{" && part.endsWith "}" then
       let name := ((part.drop 1).dropEnd 1).toString
-      unless validName name do throw "Invalid path parameter"
+      unless validName name do throw s!"Invalid path parameter '{name}'"
       return .capture name
     unless validName part && part != "." && part != ".." do throw s!"Invalid segment '{part}'"
     return .literal part
@@ -36,30 +37,40 @@ private structure Entry where
   route : Route
 
 private def checkRoute (r : Route) : Except String Entry := do
-  unless [.get, .post, .put, .patch, .delete].contains r.method do throw "Unsupported method"
+  unless [.get, .post, .put, .patch, .delete].contains r.method do
+    throw s!"Unsupported method '{r.method}' (expected GET, POST, PUT, PATCH or DELETE)"
   unless [Std.Http.Status.ok, .created, .accepted].contains r.status do
-    throw "Expected a JSON success status (200, 201 or 202)"
-  if r.template == "/openapi.json" then throw "Reserved path"
+    throw s!"Unsupported success status {r.status.toCode} (expected 200, 201 or 202)"
+  if r.template == "/openapi.json" then throw "Reserved path '/openapi.json'"
   let segments ← parseTemplate r.template
   let captures := captureNames segments
   let mut keys := []
   for p in r.params do
     let norm := if p.source == .header then p.name.toLower else p.name
     let key := (p.source, norm)
-    if keys.contains key then throw s!"Duplicate {p.source.key} {p.name}"
+    if keys.contains key then
+      if p.source == .body then throw "Duplicate body parameter"
+      else throw s!"Duplicate {p.source.key} parameter '{p.name}'"
     keys := key :: keys
     match p.source with
     | .body =>
-      if r.method == .get || r.method == .delete then throw "Unexpected body"
+      if r.method == .get || r.method == .delete then
+        throw s!"{r.method} routes cannot accept a request body"
     | .header =>
-      if (Std.Http.Header.Name.ofString? norm).map (·.value) != some norm ||
-          ["content-type", "authorization", "accept"].contains norm then
-        throw s!"Invalid or reserved header {p.name}"
-    | .query => unless validName p.name do throw "Invalid query name"
-    | .path => unless captures.contains p.name do throw s!"Unknown path parameter {p.name}"
-  unless captures.eraseDups == captures do throw "Repeated placeholder"
+      if (Std.Http.Header.Name.ofString? norm).map (·.value) != some norm then
+        throw s!"Invalid header name '{p.name}'"
+      if ["content-type", "authorization", "accept"].contains norm then
+        throw s!"Reserved header '{p.name}' cannot be extracted"
+    | .query =>
+      unless validName p.name do throw s!"Invalid query parameter name '{p.name}'"
+    | .path =>
+      unless captures.contains p.name do throw s!"Unknown path parameter '{p.name}'"
+  let mut seenCaptures : List String := []
   for name in captures do
-    unless keys.contains (.path, name) do throw s!"Missing Path argument for {name}"
+    if seenCaptures.contains name then throw s!"Repeated path placeholder '{name}'"
+    seenCaptures := name :: seenCaptures
+  for name in captures do
+    unless keys.contains (.path, name) do throw s!"Missing Path argument for '{name}'"
   return ⟨segments, r⟩
 
 private def specificity (segments : List Segment) : Nat :=

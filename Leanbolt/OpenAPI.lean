@@ -3,11 +3,6 @@ import Leanbolt.Handler
 namespace Leanbolt
 open Lean
 
-structure App where
-  title : String := "leanbolt"
-  version : String := "0.1.0"
-  routes : List Route
-
 namespace OpenAPI
 
 private def validationError : Json := json% {
