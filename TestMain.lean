@@ -20,25 +20,69 @@ def echo (s : Path "s" String) : IO String := pure s.val
 def payload (x : Body Payload) : IO Payload := pure x.val
 
 def checkRoutes : IO Unit := do
-  let invalid : List (List Route) := [
-    [get "relative" staticValue], [get "/openapi.json" staticValue],
-    [get "/{bad" staticValue], [get "/{x}" staticValue], [get "/{x}" echo],
-    [get "/{s}/{s}" echo], [get "/" payload], [get "/" staticValue, get "/" staticValue],
-    [get "/{s}" echo, put "/{id}" (fun (_ : Path "id" Nat) => staticValue)],
-    [get "/{s}/info" echo, get "/books/{s}" echo],
-    [post "/" (fun (_ : Body Payload) => payload)],
-    [post "/" payload (status := .noContent)],
-    [get "/" (fun (_ _ : Query "x" Nat) => staticValue)],
-    [get "/" (fun (_ : Header "X" String) (_ : Header "x" String) => staticValue)]
+  let invalid : List (List Route × String) := [
+    ([get "relative" staticValue], "Expected an absolute path"),
+    ([get "/openapi.json" staticValue], "Reserved path '/openapi.json'"),
+    ([get "/{bad" staticValue], "Invalid segment '{bad'"),
+    ([get "/{}" staticValue], "Invalid path parameter ''"),
+    ([get "/{a b}" staticValue], "Invalid path parameter 'a b'"),
+    ([get "/.." staticValue], "Invalid segment '..'"),
+    ([get "/{x}" staticValue], "Missing Path argument for 'x'"),
+    ([get "/{x}" echo], "Unknown path parameter 's'"),
+    ([get "/{s}/{s}" echo], "Repeated path placeholder 's'"),
+    ([get "/" payload], "GET routes cannot accept a request body"),
+    ([delete "/" payload], "DELETE routes cannot accept a request body"),
+    ([get "/" staticValue, get "/" staticValue], "Conflicting routes GET / and GET /"),
+    ([get "/{s}" echo, put "/{id}" (fun (_ : Path "id" Nat) => staticValue)], "Conflicting routes"),
+    ([get "/{s}/info" echo, get "/books/{s}" echo], "Conflicting routes"),
+    ([post "/" (fun (_ : Body Payload) => payload)], "Duplicate body parameter"),
+    ([post "/" payload (status := .noContent)], "Unsupported success status 204"),
+    ([get "/" (fun (_ _ : Query "x" Nat) => staticValue)], "Duplicate query parameter 'x'"),
+    ([get "/" (fun (_ : Header "X" String) (_ : Header "x" String) => staticValue)],
+      "Duplicate header parameter 'x'"),
+    ([get "/" (fun (_ : Header "Authorization" String) => staticValue)],
+      "Reserved header 'authorization' cannot be extracted"),
+    ([{ (get "/" staticValue) with params := [⟨.header, "Authorization", .null, true⟩] }],
+      "Reserved header 'Authorization' cannot be extracted"),
+    ([get "/" (fun (_ : Header "Bad Header" String) => staticValue)], "Invalid header name"),
+    ([get "/" (fun (_ : Query "bad name" String) => staticValue)],
+      "Invalid query parameter name 'bad name'"),
+    ([{ (get "/" staticValue) with method := .head }], "Unsupported method 'HEAD'")
   ]
-  for routes in invalid do
-    requireOk (App.compile { routes }).toOption.isNone s!"Accepted invalid routes {routes.map (·.template)}"
-  IO.println s!"Rejected {invalid.length} invalid route sets"
+  for (routes, expected) in invalid do
+    match App.compile { routes } with
+    | .ok _ =>
+      throw (IO.userError s!"Accepted invalid routes {routes.map (·.template)} (expected '{expected}')")
+    | .error msg =>
+      requireOk (msg.contains expected)
+        s!"Unexpected compile error '{msg}' (expected substring '{expected}')"
+  let rootApp ← IO.ofExcept (App.compile { routes := [get "/" staticValue] })
+  let rootReply ← rootApp.handle { method := .get, version := .v11, uri := .originForm! "/" }
+  requireOk (rootReply.status == .ok && rootReply.json == .str "static") "Root route '/' failed"
+  IO.println s!"Rejected {invalid.length} invalid route sets with verified diagnostics"
 
 def update (calls : IO.Ref Nat) (id : Path "id" Nat) (q : Query "limit" Int)
     (active : Header "X-Active" Bool) (body : Body Payload) : IO String := do
   calls.modify (· + 1)
   return s!"{id.val}/{q.val}/{active.val}/{body.val.title.val}"
+
+def reportApiError (kind : Path "kind" String) : ApiM String := do
+  match kind.val with
+  | "bad" => throw (.badRequest "bad input")
+  | "forbidden" => throw (.forbidden "denied")
+  | "missing" => throw (.notFound "missing")
+  | "conflict" => throw (.conflict "already exists")
+  | other => return other
+
+def inspectOptionals (q : Query "q" (Option String)) (n : Query "n" (Option Nat))
+    (flag : Header "X-Flag" (Option Bool)) : IO String :=
+  pure s!"{q.val}/{n.val}/{flag.val}"
+
+def inspectIds (ids : Query "ids" (List Nat)) : IO (List Nat) :=
+  pure ids.val
+
+def inspectScalars (n : Query "n" Nat) (i : Query "i" Int) (b : Query "b" Bool) : IO String :=
+  pure s!"{n.val}/{i.val}/{b.val}"
 
 def checkHandlers : IO Unit := do
   let calls ← IO.mkRef 0
@@ -50,7 +94,11 @@ def checkHandlers : IO Unit := do
     get "/search" (fun (q : Query "q" (List String)) => (pure q.val : IO (List String))),
     get "/error" (throw (IO.userError "private") : IO String),
     get "/invalid" (pure (⟨3, 2⟩ : Period) : IO Period),
-    post "/period" (fun (p : Body Period) => (pure p.val : IO Period))
+    post "/period" (fun (p : Body Period) => (pure p.val : IO Period)),
+    get "/api-error/{kind}" reportApiError,
+    get "/optionals" inspectOptionals,
+    get "/ids" inspectIds,
+    get "/scalars" inspectScalars
   ] })
   let request := fun (m : Std.Http.Method) (url : String) (body : String) (active : String) =>
     app.handle {
@@ -66,6 +114,17 @@ def checkHandlers : IO Unit := do
   requireOk (locs == #[["path", "id"], ["query", "limit"], ["header", "X-Active"],
       ["body", "title"], ["body", "count"]]) s!"Unexpected error locations {locs}"
   requireOk ((← calls.get) == 0) "Invalid input reached handler"
+  let missingInputs ← app.handle {
+    method := .put
+    version := .v11
+    uri := .originForm! "/items/7"
+    headers := Std.Http.Headers.empty.insert! "Content-Type" "application/json"
+  } r#"{"title":"tea","count":1}"#.toUTF8
+  requireOk (missingInputs.status == .unprocessableEntity) "Missing required query/header expected 422"
+  let missingDetails ← IO.ofExcept (missingInputs.json.getObjValAs? (Array Lean.Json) "detail")
+  let missingLocs ← IO.ofExcept (missingDetails.mapM (·.getObjValAs? (List String) "loc"))
+  requireOk (missingLocs == #[["query", "limit"], ["header", "X-Active"]])
+    s!"Unexpected missing locations {missingLocs}"
   let ok ← request .put "/items/7?limit=-3" r#"{"title":"茶","count":2}"# "true"
   requireOk (ok.json == .str "7/-3/true/茶" && (← calls.get) == 1) "Expected one update"
   for (url, expected) in [("/echo/a%2Fb", "a/b"), ("/echo/%252F", "%2F"), ("/echo/fixed", "static")] do
@@ -79,6 +138,132 @@ def checkHandlers : IO Unit := do
     requireOk (failure.status == .internalServerError && !failure.json.compress.contains "private") url
   requireOk ((← request .patch "/items/3" "" "").json == Lean.toJson 3) "PATCH"
   requireOk ((← request .delete "/items/3" "" "").status == .ok) "DELETE"
+
+  -- P-01 regression: specific template with non-matching method falls through to capture route
+  let fallbackApp ← IO.ofExcept (App.compile {
+    routes := [get "/echo/{s}" echo, put "/echo/fixed" staticValue]
+  })
+  let getFixed ← fallbackApp.handle { method := .get, version := .v11, uri := .originForm! "/echo/fixed" }
+  requireOk (getFixed.status == .ok && getFixed.json == .str "fixed")
+    s!"Expected GET /echo/fixed to fall back to capture route, got {getFixed.status}"
+  let putFixed ← fallbackApp.handle { method := .put, version := .v11, uri := .originForm! "/echo/fixed" }
+  requireOk (putFixed.status == .ok && putFixed.json == .str "static") "Expected PUT /echo/fixed 200"
+  let delFixed ← fallbackApp.handle { method := .delete, version := .v11, uri := .originForm! "/echo/fixed" }
+  requireOk (delFixed.status == .methodNotAllowed &&
+      delFixed.allow.contains .put && delFixed.allow.contains .get && delFixed.allow.length == 2)
+    s!"Expected Allow with PUT and GET, got {delFixed.allow}"
+
+  -- /openapi.json method handling
+  let getSpec ← app.handle { method := .get, version := .v11, uri := .originForm! "/openapi.json" }
+  requireOk (getSpec.status == .ok) "GET /openapi.json failed"
+  let postSpec ← app.handle { method := .post, version := .v11, uri := .originForm! "/openapi.json" }
+  requireOk (postSpec.status == .methodNotAllowed && postSpec.allow == [.get])
+    "POST /openapi.json expected 405 Allow: GET"
+
+  -- Trailing slash and empty segment -> 404
+  for url in ["/items/", "//items", "/echo/fixed/", "//echo/fixed"] do
+    let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
+    requireOk (r.status == .notFound) s!"Expected 404 for {url}, got {r.status}"
+
+  -- Percent-encoding (%ZZ rejected by URI parser, %FF and %00 rejected with 400)
+  requireOk (Std.Http.RequestTarget.parse? "/echo/%ZZ").isNone "Expected %ZZ parse failure"
+  let relReply ← app.handle {
+    method := .get
+    version := .v11
+    uri := .asteriskForm
+  }
+  requireOk (relReply.status == .badRequest) "Relative request target expected 400"
+  for url in ["/echo/%FF", "/echo/%00", "/echo/a%00b", "/search?q=%FF", "/search?q=a%00b", "/search?%00=a"] do
+    let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
+    requireOk (r.status == .badRequest) s!"Expected 400 for {url}, got {r.status}"
+
+  -- All 4 ApiError variants
+  for (kind, status, detail) in [
+    ("bad", Std.Http.Status.badRequest, "bad input"),
+    ("forbidden", .forbidden, "denied"),
+    ("missing", .notFound, "missing"),
+    ("conflict", .conflict, "already exists")
+  ] do
+    let r ← request .get s!"/api-error/{kind}" "" "true"
+    requireOk (r.status == status && r.json == Lean.Json.mkObj [("detail", .str detail)])
+      s!"Unexpected ApiError reply for {kind}: {r.status} {r.json.compress}"
+
+  -- Option Header, ?q= -> some "", ?n= -> 422 on Option Nat, duplicate Header -> 422
+  let optNone ← app.handle { method := .get, version := .v11, uri := .originForm! "/optionals" }
+  requireOk (optNone.status == .ok && optNone.json == .str "none/none/none") "Optional defaults failed"
+  let optEmptyStr ← app.handle {
+    method := .get
+    version := .v11
+    uri := .originForm! "/optionals?q=&n=42"
+    headers := Std.Http.Headers.empty.insert! "X-Flag" "false"
+  }
+  requireOk (optEmptyStr.status == .ok && optEmptyStr.json == .str "(some )/(some 42)/(some false)")
+    s!"Optional values failed: {optEmptyStr.json.compress}"
+  let optEmptyNat ← app.handle { method := .get, version := .v11, uri := .originForm! "/optionals?n=" }
+  requireOk (optEmptyNat.status == .unprocessableEntity) "Empty Option Nat expected 422"
+  let dupHeader ← app.handle {
+    method := .get
+    version := .v11
+    uri := .originForm! "/optionals"
+    headers := (Std.Http.Headers.empty.insert! "X-Flag" "true").insert! "x-flag" "false"
+  }
+  requireOk (dupHeader.status == .unprocessableEntity) "Duplicate header expected 422"
+
+  -- Query List Nat element error index in loc: ["query", "ids", 0]
+  let badIds ← app.handle { method := .get, version := .v11, uri := .originForm! "/ids?ids=bad" }
+  requireOk (badIds.status == .unprocessableEntity) "Invalid List Nat element expected 422"
+  let idDetails ← IO.ofExcept (badIds.json.getObjValAs? (Array Lean.Json) "detail")
+  let firstLoc ← IO.ofExcept (idDetails[0]!.getObjValAs? (Array Lean.Json) "loc")
+  requireOk (firstLoc == #[.str "query", .str "ids", .num 0])
+    s!"Expected ['query', 'ids', 0], got {Lean.Json.arr firstLoc}"
+
+  -- Content-Type missing, duplicate, non-UTF-8 charset -> 415; quoted UTF-8 charset -> 200
+  let validPeriod := r#"{"start":1,"finish":2}"#.toUTF8
+  let noCt ← app.handle { method := .post, version := .v11, uri := .originForm! "/period" } validPeriod
+  requireOk (noCt.status == .unsupportedMediaType) "Missing Content-Type expected 415"
+  let dupCt ← app.handle {
+    method := .post
+    version := .v11
+    uri := .originForm! "/period"
+    headers := (Std.Http.Headers.empty.insert! "Content-Type" "application/json").insert!
+      "Content-Type" "application/json"
+  } validPeriod
+  requireOk (dupCt.status == .unsupportedMediaType) "Duplicate Content-Type expected 415"
+  let latinCt ← app.handle {
+    method := .post
+    version := .v11
+    uri := .originForm! "/period"
+    headers := Std.Http.Headers.empty.insert! "Content-Type" "application/json; charset=iso-8859-1"
+  } validPeriod
+  requireOk (latinCt.status == .unsupportedMediaType) "charset=iso-8859-1 expected 415"
+  let quotedUtf8 ← app.handle {
+    method := .post
+    version := .v11
+    uri := .originForm! "/period"
+    headers := Std.Http.Headers.empty.insert! "Content-Type" "application/json; charset=\"UTF-8\""
+  } validPeriod
+  requireOk (quotedUtf8.status == .ok) "Quoted UTF-8 charset expected 200"
+
+  -- Bodyless route ignores non-UTF-8 payload bytes
+  let nonUtf8OnGet ← app.handle
+    { method := .get, version := .v11, uri := .originForm! "/echo/plain" }
+    (ByteArray.mk #[0xff, 0xfe])
+  requireOk (nonUtf8OnGet.status == .ok && nonUtf8OnGet.json == .str "plain")
+    "Bodyless route rejected non-UTF-8 bytes"
+
+  -- Scalar decoding boundaries: negative Nat, uppercase Bool, empty scalars, >4096 digits -> 422
+  let overDigits := String.ofList (List.replicate 4097 '9')
+  for url in [
+    "/scalars?n=-1&i=0&b=true",
+    "/scalars?n=0&i=0&b=TRUE",
+    "/scalars?n=0&i=0&b=False",
+    "/scalars?n=&i=&b=",
+    s!"/scalars?n={overDigits}&i=0&b=true",
+    s!"/scalars?n=0&i=-{overDigits}&b=true"
+  ] do
+    let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
+    requireOk (r.status == .unprocessableEntity) s!"Expected 422 for scalar boundary {url}, got {r.status}"
+
   IO.println "Typed handlers, routing, validation and response checks passed"
 
 namespace Invalid
@@ -92,11 +277,23 @@ def duplicate (a b : Payload) : IO String := pure (a.title.val ++ b.title.val)
 @[get "/entries"]
 def bodyOnGet (a : Payload) : IO Payload := pure a
 
+@[get "/entries"]
+def anonParam (_ : Nat) : IO Nat := pure 0
+
+@[get "/entries"]
+def depArg (n : Nat) (idx : Fin n) : IO Nat := pure idx.val
+
+@[get "/entries"]
+def depRet (n : Nat) : IO (Fin (n + 1)) := pure ⟨0, Nat.succ_pos n⟩
+
 example : True := by
   fail_if_success let _ : List Route := routes% [renamed]
   fail_if_success let _ : List Route := routes% [duplicate]
   fail_if_success let _ : List Route := routes% [bodyOnGet]
   fail_if_success let _ : List Route := routes% [staticValue]
+  fail_if_success let _ : List Route := routes% [anonParam]
+  fail_if_success let _ : List Route := routes% [depArg]
+  fail_if_success let _ : List Route := routes% [depRet]
   trivial
 
 end Invalid
@@ -149,6 +346,10 @@ def ping : IO String := pure "pong"
 @[get "/mirror/{word}"]
 def mirror (word : String) : IO String := pure (word ++ "!")
 
+@[get "/kinds/{type}"]
+def readKind («type» : String) («where» : Option String) : IO String :=
+  pure s!"{«type»}:{«where».getD "all"}"
+
 @[post "/aliases/{id}" 202]
 def aliases (entry : Path "id" Nat) (tags : List String)
     (active : Header "X-Active" (Option Bool)) (data : Body (List Nat)) : IO String :=
@@ -196,6 +397,11 @@ def send (app : CompiledApp) (m : Std.Http.Method) (url : String) (body : String
   } body.toUTF8
 
 def checkDecorators : IO Unit := do
+  let escaped ← IO.ofExcept (App.compile { routes := routes% [readKind] })
+  let escapedReply ← send escaped .get "/kinds/book?where=shelf" ""
+  requireOk (escapedReply.status == .ok && escapedReply.json == .str "book:shelf")
+    s!"Escaped identifier route failed: {escapedReply.json.compress}"
+  requireOk (!escaped.openapi.compress.contains "«") "OpenAPI leaked escaped guillemets"
   let mixed ← IO.ofExcept (App.compile { routes := routes% [aliases] })
   let response ← mixed.handle {
     method := .post
