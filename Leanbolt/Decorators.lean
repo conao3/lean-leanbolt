@@ -48,19 +48,20 @@ private initialize endpoints : ParametricAttribute Endpoint ← do
 
 private def inputType (e : Endpoint) (n : Name) (ty : Expr) : MetaM Expr := do
   if (← synthInstance? (mkApp (mkConst ``Extract) ty)).isSome then return ty
-  let key := mkStrLit n.toString
-  if e.captures.contains n.toString then
+  let raw := n.eraseMacroScopes.toString (escape := false)
+  let key := mkStrLit raw
+  if e.captures.contains raw then
     unless (← synthInstance? (mkApp (mkConst ``ParamCodec) ty)).isSome do
-      throwError "No path codec for '{n}' of type {ty}"
+      throwError "No path codec for '{raw}' of type {ty}"
     return mkApp2 (mkConst ``Path) key ty
   let query := mkApp2 (mkConst ``Query) key ty
   if (← synthInstance? (mkApp (mkConst ``Extract) query)).isSome then return query
   if (← synthInstance? (mkApp (mkConst ``Leandantic.Model) ty)).isSome then
     return mkApp (mkConst ``Body) ty
-  throwError "Cannot infer HTTP input '{n}' of type {ty}. Use an explicit wrapper or supply the store to routes%"
+  throwError "Cannot infer HTTP input '{raw}' of type {ty}. Use an explicit wrapper or supply the store to routes%"
 
-private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (remaining : List String)
-    (hasBody : Bool) : MetaM Expr := do
+private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (bodyType : Expr)
+    (remaining : List String) (hasBody : Bool) : MetaM Expr := do
   match args with
   | [] =>
     if let key :: _ := remaining then
@@ -68,9 +69,17 @@ private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (remaining : Lis
     return fn
   | x :: xs =>
     let d ← x.fvarId!.getDecl
-    unless d.binderInfo.isExplicit && !d.type.hasFVar do
+    let argType ← instantiateMVars d.type
+    let usedLater ← xs.anyM fun y => do
+      let yd ← y.fvarId!.getDecl
+      return (← instantiateMVars yd.type).containsFVar x.fvarId!
+    unless d.binderInfo.isExplicit && !argType.hasFVar &&
+        !usedLater && !bodyType.containsFVar x.fvarId! do
       throwError "Expected a nondependent explicit argument at '{d.userName}'"
-    let ty ← inputType e d.userName d.type
+    let explicit := (← synthInstance? (mkApp (mkConst ``Extract) argType)).isSome
+    if !explicit && (d.userName.isAnonymous || d.userName.hasMacroScopes) then
+      throwError "Cannot infer HTTP input for an unnamed or macro-generated parameter; name the parameter or wrap it in Query, Path, Header or Body"
+    let ty ← inputType e d.userName argType
     let head ← whnf ty
     let mut rest := remaining
     if head.isAppOf ``Path then
@@ -82,9 +91,10 @@ private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (remaining : Lis
     if body && hasBody then throwError "Only one request body is allowed"
     if body && (e.verb == ``Leanbolt.get || e.verb == ``Leanbolt.delete) then
       throwError "GET and DELETE do not accept a request body"
-    withLocalDeclD d.userName ty fun wrapped => do
-      let value := if ty == d.type then wrapped else mkProj head.getAppFn.constName! 0 wrapped
-      let result ← adapt e (mkApp fn value) xs rest (hasBody || body)
+    let binder := if d.userName.isAnonymous || d.userName.hasMacroScopes then `_arg else d.userName
+    withLocalDeclD binder ty fun wrapped => do
+      let value := if ty == argType then wrapped else mkProj head.getAppFn.constName! 0 wrapped
+      let result ← adapt e (mkApp fn value) xs bodyType rest (hasBody || body)
       mkLambdaFVars #[wrapped] result
 
 private def makeRoute (id : Ident) (store : Option Syntax) : TermElabM Expr := withRef id do
@@ -93,11 +103,13 @@ private def makeRoute (id : Ident) (store : Option Syntax) : TermElabM Expr := w
     | throwError "Missing HTTP attribute on {name}"
   let mut fn ← mkConstWithFreshMVarLevels name
   if let some arg := store then
-    let .forallE _ domain _ .default ← inferType fn
+    let .forallE _ domain _ .default ← whnf (← instantiateMVars (← inferType fn))
       | throwError "{name} does not take a store"
     fn := mkApp fn (← elabTermEnsuringType arg domain)
-  let handler ← forallTelescope (← inferType fn) fun args _ =>
-    adapt e fn args.toList e.captures false
+  let fnType ← instantiateMVars (← inferType fn)
+  let handler ← forallTelescope fnType fun args bodyType => do
+    let bodyType ← instantiateMVars bodyType
+    adapt e fn args.toList bodyType e.captures false
   let args := #[none, some (mkStrLit e.path), some handler, none]
   let args := if e.verb == ``Leanbolt.post then args.push (some (mkConst e.status)) else args
   mkAppOptM e.verb args
