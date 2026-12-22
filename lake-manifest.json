@@ -1,0 +1,16 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/conao3/lean-leandantic",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "ea904990d206a65b7791eab82e6c3255be388e53",
+   "name": "leandantic",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "v0.1.0",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
+ "name": "leanbolt",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

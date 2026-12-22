@@ -1,0 +1,22 @@
+name = "leanbolt"
+version = "0.1.0"
+description = "Typed JSON APIs with request validation and OpenAPI generation for Lean 4"
+license = "Apache-2.0"
+defaultTargets = ["Leanbolt", "leanbolt-demo"]
+testDriver = "leanbolt_test"
+
+[[require]]
+name = "leandantic"
+git = "https://github.com/conao3/lean-leandantic"
+rev = "v0.1.0"
+
+[[lean_lib]]
+name = "Leanbolt"
+
+[[lean_exe]]
+name = "leanbolt-demo"
+root = "Main"
+
+[[lean_exe]]
+name = "leanbolt_test"
+root = "TestMain"
