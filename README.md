@@ -243,6 +243,15 @@ attributed handlers and plain route functions.
   rules, while cross-field checks such as `leandantic` `where` clauses and
   strict numeric checks such as distinguishing integers from `1.0` still rely
   on runtime validation.
+- Cross-field `leandantic` `where` constraints are enforced on both requests
+  (`422`) and responses (`500`), while `Body` arguments receive the model type
+  itself rather than `T.Checked`.
+- `HEAD` and `OPTIONS` requests return HTTP `405` and no CORS headers are
+  emitted.
+- Handlers must return a JSON-encodable value; `IO Unit` and HTTP `204`
+  responses are not supported.
+- Generated `/openapi.json` documents inline all schemas without `components`,
+  `$ref`, or `operationId`.
 
 ## Development
 
