@@ -1,6 +1,5 @@
 .PHONY: check
-check: check-stack format-check keel
-	lake test
+check: check-stack check-toolchain format-check keel test
 	lake env lean -DwarningAsError=true scripts/Audit.lean
 	python3 scripts/check_http.py
 	bash scripts/check_readme.sh
@@ -8,6 +7,10 @@ check: check-stack format-check keel
 .PHONY: build
 build:
 	lake build --wfail Leanbolt leanbolt-demo leanbolt_test
+
+.PHONY: test
+test:
+	lake test
 
 .PHONY: format-check
 format-check:
@@ -20,6 +23,12 @@ keel: build
 .PHONY: audit
 audit:
 	lake -d audit build --wfail
+
+.PHONY: check-toolchain
+check-toolchain:
+	expected="$$(sed 's|^leanprover/lean4:v||' lean-toolchain)" && \
+		actual="$$(lean --version | sed -n 's/^Lean (version \([^,)]*\).*/\1/p' | head -n 1)" && \
+		test "$$actual" = "$$expected"
 
 .PHONY: check-stack
 check-stack:

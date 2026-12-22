@@ -1,10 +1,26 @@
 # leanbolt development
 
-Keep the Lean version in `lean-toolchain`, the audit toolchain and the Nix
-shell in sync. The public library imports Lean, Std.Http and leandantic.
-Keep the demo, tests, Python validators and leanassay out of its dependencies.
-When updating leandantic, update Lake, the audit manifest and the flake input
+Keep the Lean version in `lean-toolchain`, `audit/lean-toolchain` and the Nix
+shell in sync (`make check-toolchain` verifies `lean --version` against
+`lean-toolchain`). The public library imports only Lean, `Std.Http` and
+`leandantic`. Keep sibling libraries such as `leanpact` and `leancent`, as well
+as the demo, tests, Python validators and `leanassay`, out of its dependencies.
+When updating `leandantic`, update Lake, the audit manifest and the flake input
 together. The Nix build checks the revision and builds from a local copy.
+
+## Repository layout
+
+- `Leanbolt.lean` and `Leanbolt/` (`BodyLimit.lean`, `Handler.lean`,
+  `OpenAPI.lean`, `Router.lean`, `Server.lean`, `Decorators.lean`): public
+  library modules. `App` and `Route` live in `Leanbolt/Handler.lean`.
+- `Main.lean`: runnable inventory demo executable (`leanbolt-demo`).
+- `TestMain.lean`: unit and in-memory handler test driver (`leanbolt_test`).
+- `audit/`: separate Lake package running `leanassay` mutation checks against
+  `Leanbolt.exceedsLimit`.
+- `scripts/`: `Audit.lean` (transitive axiom audit), `check_http.py` (live HTTP
+  and OpenAPI 3.1 contract checks against `scripts/inventory.openapi.json`),
+  and `check_readme.sh` (extracts the single `toml` and single `lean` fenced
+  code blocks from `README.md` into an isolated consumer Lake project).
 
 ## Checks
 
@@ -12,24 +28,26 @@ together. The Nix build checks the revision and builds from a local copy.
   committing. CI and the Lefthook pre-commit command use the same target.
   Install Lefthook locally only if compatible with the active hooks.
 - Run `nix build` to build and test the demo in isolation. Run `nix run . -- 0`
-  for an ephemeral loopback port. The first line is the port number.
+  for an ephemeral loopback port (`leanbolt-demo --help` prints usage). The
+  first stdout line on normal startup is the listening port number.
 - Run `nix develop -c make audit` separately after editing functions or proofs.
   Keep the audit package independent of the ordinary test build.
 - If a workflow changes, regenerate and verify its lock with
   `gh actions-lock --no-interactive` and `gh actions-lock --verify`.
 - Review intentional OpenAPI changes against the HTTP cases before updating
-  `scripts/inventory.openapi.json`. Compile the README example as a separate
-  Lake package via `make check`.
+  `scripts/inventory.openapi.json`. Keep exactly one `toml` and one `lean`
+  fenced code block in `README.md` so `scripts/check_readme.sh` compiles the
+  documented consumer setup.
 
 ## Guarantees and boundaries
 
 - In `Leanbolt/Router.lean`, the sort used by `App.compile` preserves all
   entries and places fully literal paths before paths with captures of the
-  same length. Parsing, conflict rejection, binding and dispatch are tested
-  separately in `TestMain.lean`.
+  same length. Parsing, conflict rejection, binding, method fallback across
+  matching templates and dispatch are tested in `TestMain.lean`.
 - `Leanbolt/BodyLimit.lean` proves the remaining-capacity rule and invariance
   under chunk splitting for natural byte counts. Both the stream reader and
-  the in-memory handler use that function. The proofs assume accurate byte
+  the in-memory handler use `exceedsLimit`. The proofs assume accurate byte
   counts. They do not cover transport behavior or JSON parsing.
 - `leankeel.toml` applies six checks to the library, demo and tests.
   `scripts/Audit.lean` checks transitive axiom dependencies by library module.

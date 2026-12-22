@@ -20,12 +20,13 @@
   <a href="#development">Development</a>
 </p>
 
-`leanbolt` is a JSON HTTP API library for Lean 4 built on `Std.Http` and
-[leandantic](https://github.com/conao3/lean-leandantic). You annotate ordinary
-Lean functions with an HTTP method and path, then register the functions you
-want to serve with `routes%`. The same `leandantic` models validate incoming
-requests, check serialized responses, and generate the OpenAPI 3.1.0 document
-served at `/openapi.json`.
+Hand-written JSON decoders, response encoders, and OpenAPI files drift apart as
+HTTP services grow. `leanbolt` is a JSON HTTP API library for Lean 4 built on
+`Std.Http` and [leandantic](https://github.com/conao3/lean-leandantic). You
+annotate ordinary Lean functions with an HTTP method and path, then register the
+functions you want to serve with `routes%`. The same `leandantic` models
+validate incoming requests, check serialized responses, and generate the OpenAPI
+3.1.0 document served at `/openapi.json`.
 
 ## Try the demo
 
@@ -41,12 +42,13 @@ nix run .
 
 With Lean 4.35.0, Lake, and a C compiler installed locally, run
 `lake exe leanbolt-demo` instead. The server prints its listening port on the
-first line and binds to `127.0.0.1`. Pass a port number as the first argument
-to override the default of `8000`, or pass `0` to pick an ephemeral port. State
-stays in memory until you stop the process.
+first line and binds to `127.0.0.1`. Pass a port number in `0-65535` as the
+first argument to override the default of `8000`, pass `0` to pick an ephemeral
+port, or pass `--help` (`-h`) to print usage. State stays in memory until you
+stop the process.
 
 Send a few requests to create an item, read it back, filter by query string,
-and fetch the generated OpenAPI document.
+and fetch the generated OpenAPI document (`--json` requires curl 7.82 or newer).
 
 ```sh
 curl -i --json '{"name":"green tea"}' http://127.0.0.1:8000/items
@@ -90,8 +92,8 @@ path = "../lean-leanbolt"
 ```
 
 Stop the inventory demo to free port `8000`. Save this minimal server as
-`Main.lean`. Run `lake update`,
-`lake build Leanbolt`, and then `lake env lean --run Main.lean`.
+`Main.lean`. Run `lake update`, `lake build Leanbolt`, and then
+`lake env lean --run Main.lean`.
 
 ```lean
 import Leanbolt
@@ -155,36 +157,43 @@ following order.
 4. A `leandantic` model becomes the JSON `Body`. Each handler accepts at most
    one body, and `GET` and `DELETE` reject bodies during compilation.
 
-Renaming an inferred query parameter changes the public query string key. When
-you want a different Lean parameter name from the wire name, use an explicit
-wrapper such as `(keyword : Query "q" String)` and read the value through
-`keyword.val`.
+Escaped Lean identifiers such as `(«type» : String)` strip the guillemets when
+matching `{type}` or naming a query key. Unnamed parameters such as `(_ : Nat)`
+must either be named or wrapped explicitly in `Path`, `Query`, `Header`, or
+`Body`. Renaming an inferred query parameter changes the public query string
+key; use `(keyword : Query "q" String)` and read `keyword.val` when you want a
+separate Lean variable name.
 
 | Wrapper | Source and behavior |
 |---|---|
-| `Path "id" Nat` | Required segment matching `{id}`. Path segments are percent-decoded once. |
-| `Query "q" (Option String)` | Optional query parameter. Missing produces `none`, and an empty value such as `?q=` produces `some ""`. |
-| `Query "tag" (List String)` | Repeated query keys in order. Missing produces `[]`. |
-| `Header "X-Active" Bool` | Case-insensitive header lookup. Accepts `true` or `false`. |
-| `Body Item` | Required UTF-8 JSON body with `Content-Type` `application/json`, up to 1 MiB. Accepts any type with `Leandantic.DefaultCodec`, including collections such as `Body (List Nat)`. |
+| `Path "id" Nat` | Required non-empty segment matching `{id}`. Path segments are percent-decoded once. Decoded strings reject NUL bytes (`%00`) with HTTP `400`, while characters such as `/` (from `%2F`) or `..` remain possible; validate path strings before using them in filesystem paths or downstream URLs. |
+| `Query "q" (Option String)` | Optional query parameter. Missing produces `none`, and an empty value such as `?q=` produces `some ""`. For non-string scalars such as `Option Nat`, `?n=` attempts to decode `""` and returns HTTP `422`. |
+| `Query "tag" (List String)` | Repeated query keys in order. Missing produces `[]`, and an invalid item at index `i` reports `["query", "tag", i]` in `loc`. |
+| `Header "X-Active" Bool` | Case-insensitive header lookup. Emits lowercase `"x-active"` in OpenAPI and preserves the declared `"X-Active"` name in HTTP `422` `loc` entries. |
+| `Body Item` | Required UTF-8 JSON body with a single `Content-Type` of `application/json` (optional `charset=utf-8`), up to 1 MiB. Accepts any type with `Leandantic.DefaultCodec`, including collections such as `Body (List Nat)`. |
 
-Path, query, and header scalars support `String`, `Nat`, `Int`, and `Bool`. Use
-`Option` for optional query and header parameters. Duplicate values for a
-scalar parameter return HTTP `422`, and unknown query keys are ignored.
+Path, query, and header scalars support `String`, `Nat`, `Int`, and `Bool`.
+`Bool` accepts lowercase `"true"` or `"false"`, and `Nat` and `Int` accept
+base-10 integer strings up to 4,096 digits. Use `Option` for optional query and
+header parameters. Duplicate values for a scalar query or header parameter
+return HTTP `422`, and unknown query keys are ignored.
 
 Handlers return `IO α` or `ApiM α` for any type `α` with a
-`Leandantic.DefaultCodec`. `ApiM` is `ExceptT ApiError IO` and lets you `throw`
-`.badRequest` (`400`), `.forbidden` (`403`), `.notFound` (`404`), or
-`.conflict` (`409`), each returning a JSON object with a string `detail` field.
-Success defaults to HTTP `200`, and `POST` also accepts `201` or `202`.
+`Leandantic.DefaultCodec`. Supplying an unsupported input or return type fails
+at compile time with `Cannot infer HTTP input` in `routes%` or a `failed to
+synthesize` `Handler` instance error on plain route functions. `ApiM` is
+`ExceptT ApiError IO` and lets you `throw` `.badRequest` (`400`), `.forbidden`
+(`403`), `.notFound` (`404`), or `.conflict` (`409`), each returning a JSON
+object with a string `detail` field. Success defaults to HTTP `200`, and `POST`
+also accepts `201` or `202`.
 
 All request inputs are validated before the handler runs, and all errors across
 path, query, header, and body are returned together in one HTTP `422` response.
-Malformed JSON and duplicate JSON object keys also return `422`. Before sending
-a response, `leanbolt` encodes the returned value and checks it with strict
-decoding. Uncaught `IO` exceptions and invalid response values return HTTP
-`500` with `{"detail":"Internal server error"}` so internal error messages stay
-private.
+Malformed JSON, duplicate JSON object keys, JSON nesting beyond 128 levels, and
+decimal exponents larger than 400 also return `422`. Before sending a response,
+`leanbolt` encodes the returned value and checks it with strict decoding.
+Uncaught `IO` exceptions and invalid response values return HTTP `500` with
+`{"detail":"Internal server error"}` so internal error messages stay private.
 
 ## Routing and limits
 
@@ -214,26 +223,52 @@ Supported endpoint attributes are `@[get "/path"]`, `@[post "/path"]`,
 HTTP attribute. `routes%` checks missing or unexpected path arguments,
 duplicate bodies, and bodies on `GET` or `DELETE` during compilation.
 
-At startup, `app.compile` validates methods, status codes, path templates,
-duplicate inputs, and conflicting routes. It reserves `/openapi.json`, rejects
-invalid or reserved header names (`content-type`, `authorization`, and
-`accept`), and sorts routes so literal paths take priority over capture paths
-of the same length. Placeholders must span whole path segments, and literal
-segments cannot be `.` or `..`.
+`App.compile` validates methods, status codes, path templates, duplicate
+inputs, and conflicting routes, returning `Except String CompiledApp`. Both
+`App.serve` and `App.listen` run `App.compile` before opening a socket and
+throw an `IO` error if validation fails; call `app.compile` directly when you
+want to inspect errors or test in memory. `App.compile` reserves
+`/openapi.json`, rejects invalid or reserved header names (`content-type`,
+`authorization`, and `accept`), and sorts routes so literal paths take priority
+over capture paths of the same length. Because `Header "Authorization"` is
+reserved, handle authentication at a reverse proxy or use a custom application
+header. Placeholders must span whole path segments, and literal segments cannot
+be `.` or `..`.
 
-Calling `app.compile` returns `Except String CompiledApp`. On success, use
-`.openapi` and `.handle` to test routing, validation, and JSON responses without
-opening a socket. See [TestMain.lean](TestMain.lean) for examples covering both
-attributed handlers and plain route functions.
+At dispatch time, `leanbolt` returns consistent JSON errors for protocol and
+routing failures:
+
+- HTTP `400`: non-absolute request targets, invalid percent-encoding, decoded
+  NUL bytes (`%00`) in path segments or query parameters, or invalid UTF-8
+  bytes on routes that take a `Body` (routes without a `Body` do not decode
+  request body bytes as UTF-8).
+- HTTP `404`: unregistered paths, trailing slashes such as `/items/` when
+  `/items` is registered, and empty path segments such as `//items`.
+- HTTP `405`: when a path matches one or more templates for other HTTP methods
+  (including non-`GET` requests to `/openapi.json`), `leanbolt` checks all
+  matching templates from most specific to least specific before rejecting and
+  includes an `Allow` header listing every supported method. `HEAD` and
+  `OPTIONS` are not dispatched automatically and return `405` on matched paths
+  or `404` otherwise.
+- `/openapi.json` is matched before user routes, so `GET /openapi.json` (and
+  `405` with `Allow: GET` for other methods) takes precedence over a
+  single-segment capture route such as `/{slug}`.
+
+On a compiled app, use `.openapi` and `.handle` to test routing, validation,
+and JSON responses without opening a socket. See [TestMain.lean](TestMain.lean)
+for examples covering both attributed handlers and plain route functions.
 
 ### Operational limits
 
 - `App.listen` and `App.serve` run on Lean's `Std.Http` stack and default to
   `127.0.0.1` port `8000`.
-- Request bodies are buffered in memory up to 1 MiB (`maxBodyBytes`). Larger
-  payloads return HTTP `413`, invalid UTF-8 returns HTTP `400`, and a missing
-  or non-`application/json` `Content-Type` header on a route expecting a body
-  returns HTTP `415`.
+- Request bodies are buffered in memory in linear time up to 1 MiB
+  (`maxBodyBytes`). Payloads above 1 MiB return HTTP `413` with JSON
+  `{"detail":"Request body too large"}`, and the underlying `Std.Http` server
+  caps per-request body and chunk buffering right above that threshold.
+- On routes expecting a `Body`, `Content-Type` must appear once with media type
+  `application/json`; missing or duplicate `Content-Type` headers, other media
+  types, or a `charset` parameter other than `utf-8` return HTTP `415`.
 - Handlers execute on the `Std.Http` worker threads, so blocking operations
   should stay short.
 - Place a reverse proxy in front of `leanbolt` for TLS termination and public
@@ -264,8 +299,9 @@ nix build
 nix develop -c make audit
 ```
 
-- `nix develop -c make check` verifies Git-tracked stack files and toolchain
-  alignment, runs `treefmt --ci`, builds `Leanbolt`, `leanbolt-demo`, and
+- `nix develop -c make check` verifies Git-tracked stack files and `lean
+  --version` alignment with `lean-toolchain`, runs `treefmt --ci`, builds
+  `Leanbolt`, `leanbolt-demo`, and
   `leanbolt_test` with warnings as errors, checks source rules with
   [leankeel.toml](leankeel.toml), runs `lake test`, audits library axioms with
   [scripts/Audit.lean](scripts/Audit.lean), runs the live HTTP and OpenAPI
@@ -283,8 +319,8 @@ nix develop -c make audit
 - In [Leanbolt/Router.lean](Leanbolt/Router.lean), Lean checks that the route
   sort used by `App.compile` preserves every entry (`prioritize_perm`) and
   places fully literal paths ahead of paths with captures of the same length
-  (`fixed_first`). Template parsing, conflict rejection, parameter binding, and
-  dispatch are tested in [TestMain.lean](TestMain.lean).
+  (`fixed_first`). Template parsing, conflict rejection, parameter binding,
+  method fallback, and dispatch are tested in [TestMain.lean](TestMain.lean).
 - In [Leanbolt/BodyLimit.lean](Leanbolt/BodyLimit.lean), Lean proves for
   natural byte counts that `exceedsLimit` returns `false` if and only if
   the chunk fits within the remaining capacity (`fits_iff`) and that splitting a chunk
