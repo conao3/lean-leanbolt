@@ -43,7 +43,16 @@ for lang in ("toml", "lean"):
     if not found[0].strip():
         raise SystemExit(f"Extracted ```{lang} block in {readme_path} is empty")
 
-toml_out.write_text('name = "consumer"\n' + blocks["toml"][0] + "\n")
+toml_src = blocks["toml"][0]
+rewritten = re.sub(
+    r'git\s*=\s*"https://github\.com/conao3/lean-leanbolt"\nrev\s*=\s*"[^"]+"',
+    'path = "../lean-leanbolt"',
+    toml_src,
+)
+if rewritten == toml_src and 'path = "../lean-leanbolt"' not in toml_src:
+    raise SystemExit("Expected leanbolt git/rev or local path require in README toml block")
+
+toml_out.write_text('name = "consumer"\n' + rewritten + "\n")
 lean_out.write_text(blocks["lean"][0] + "\n")
 PY
 cd "$work/consumer"

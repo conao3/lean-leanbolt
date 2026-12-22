@@ -35,10 +35,10 @@ This repository includes a runnable inventory API in [Main.lean](Main.lean)
 that stores items in memory behind a `Std.Mutex`. It is a full demo server,
 separate from the minimal library setup shown in the next section.
 
-From the repository root, start the demo with Nix.
+Run the demo directly with Nix (or `nix run .` from a local checkout).
 
 ```sh
-nix run .
+nix run github:conao3/lean-leanbolt
 ```
 
 With Lean 4.35.0, Lake, and a C compiler installed locally, run
@@ -84,14 +84,14 @@ set to `["path","id"]`.
 
 ## Build your first API
 
-To use `leanbolt` in your own project, create a sibling Lake directory next to
-this checkout, set its `lean-toolchain` file to `leanprover/lean4:v4.35.0`, and
-add the dependency below to `lakefile.toml`.
+To use `leanbolt` in your own project, set your `lean-toolchain` file to
+`leanprover/lean4:v4.35.0` and add the dependency below to `lakefile.toml`.
 
 ```toml
 [[require]]
 name = "leanbolt"
-path = "../lean-leanbolt"
+git = "https://github.com/conao3/lean-leanbolt"
+rev = "v0.1.0"
 ```
 
 Stop the inventory demo to free port `8000`. Save this minimal server as
