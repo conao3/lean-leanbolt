@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import select
 import subprocess
 from difflib import unified_diff
@@ -9,7 +10,12 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 
-DEMO = Path(__file__).resolve().parents[1] / ".lake/build/bin/leanbolt-demo"
+DEMO = Path(
+    os.environ.get(
+        "LEANBOLT_DEMO",
+        str(Path(__file__).resolve().parents[1] / ".lake/build/bin/leanbolt-demo"),
+    )
+)
 
 ERROR_SCHEMA = {
     "type": "object",
@@ -20,12 +26,13 @@ ERROR_SCHEMA = {
 
 
 def check_cli():
+    usage = f"Usage: {DEMO.name} [port]"
     for flag in ["--help", "-h"]:
         res = subprocess.run([DEMO, flag], capture_output=True, text=True, timeout=10, check=False)
         assert res.returncode == 0, (flag, res.returncode, res.stderr)
-        assert "Usage: leanbolt-demo [port]" in res.stdout, res.stdout
+        assert usage in res.stdout, res.stdout
     for bad_args, snippet in [
-        (["8000", "9000"], "Usage: leanbolt-demo [port]"),
+        (["8000", "9000"], usage),
         (["abc"], "0-65535"),
         (["70000"], "0-65535"),
     ]:

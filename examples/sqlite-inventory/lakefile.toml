@@ -1,0 +1,17 @@
+name = "leanbolt_sqlite_inventory"
+version = "0.1.0"
+license = "Apache-2.0"
+defaultTargets = ["leanbolt-sqlite-demo"]
+
+[[require]]
+name = "leanbolt"
+path = "../.."
+
+[[require]]
+name = "leanquill"
+git = "https://github.com/conao3/lean-leanquill"
+rev = "v0.2.0"
+
+[[lean_exe]]
+name = "leanbolt-sqlite-demo"
+root = "Main"

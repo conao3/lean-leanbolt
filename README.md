@@ -33,7 +33,11 @@ validate incoming requests, check serialized responses, and generate the OpenAPI
 
 This repository includes a runnable inventory API in [Main.lean](Main.lean)
 that stores items in memory behind a `Std.Mutex`. It is a full demo server,
-separate from the minimal library setup shown in the next section.
+separate from the minimal library setup shown in the next section. A SQLite-backed
+variant of the exact same Inventory API using
+[leanquill](https://github.com/conao3/lean-leanquill) lives in the standalone
+example package [examples/sqlite-inventory](examples/sqlite-inventory) (set
+`LEANBOLT_DB_PATH` to persist to a file instead of `:memory:`).
 
 Run the demo directly with Nix (or `nix run .` from a local checkout).
 

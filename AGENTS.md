@@ -1,10 +1,12 @@
 # leanbolt development
 
-Keep the Lean version in `lean-toolchain`, `audit/lean-toolchain` and the Nix
+Keep the Lean version in `lean-toolchain`, `audit/lean-toolchain`,
+`examples/sqlite-inventory/lean-toolchain` and the Nix
 shell in sync (`make check-toolchain` verifies `lean --version` against
 `lean-toolchain`). The public library imports only Lean, `Std.Http` and
-`leandantic`. Keep sibling libraries such as `leanpact` and `leancent`, as well
-as the demo, tests, Python validators and `leanassay`, out of its dependencies.
+`leandantic`. Keep sibling libraries such as `leanpact`, `leancent` and
+`leanquill`, as well as the demos, tests, Python validators and `leanassay`,
+out of its dependencies.
 When updating `leandantic`, update Lake, the audit manifest and the flake input
 together. The Nix build checks the revision and builds from a local copy.
 
@@ -18,8 +20,13 @@ together. The Nix build checks the revision and builds from a local copy.
 - `TestMain.lean`: unit and in-memory handler test driver (`leanbolt_test`).
 - `audit/`: separate Lake package running `leanassay` mutation checks against
   `Leanbolt.exceedsLimit`.
+- `examples/sqlite-inventory/`: standalone Lake package implementing the same
+  Inventory API contract backed by `leanquill` (`LeanquillSqlite`) instead of
+  the in-memory `Std.Mutex (Array Item)`. Keeps `leanquill` isolated from the
+  public `Leanbolt` package.
 - `scripts/`: `Audit.lean` (transitive axiom audit), `check_http.py` (live HTTP
-  and OpenAPI 3.1 contract checks against `scripts/inventory.openapi.json`),
+  and OpenAPI 3.1 contract checks against `scripts/inventory.openapi.json`;
+  accepts `LEANBOLT_DEMO` to test `examples/sqlite-inventory`),
   and `check_readme.sh` (extracts the single `toml` and single `lean` fenced
   code blocks from `README.md` into an isolated consumer Lake project).
 

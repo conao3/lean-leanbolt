@@ -2,3 +2,4 @@
 /.claude-dev/
 /result
 /audit/.lake/
+/examples/sqlite-inventory/.lake/
