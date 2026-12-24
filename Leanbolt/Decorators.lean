@@ -8,7 +8,7 @@ private structure Endpoint where
   verb : Name
   path : String
   captures : List String
-  status : Name
+  status : Option Name
   deriving Inhabited
 
 syntax (name := httpEndpoint) (&"get" <|> &"post" <|> &"put" <|> &"patch" <|> &"delete")
@@ -35,14 +35,14 @@ private initialize endpoints : ParametricAttribute Endpoint ← do
         | .error msg => throwErrorAt stx[1] "{msg} in {path}"
       unless captures.eraseDups == captures do throwErrorAt stx[1] "Repeated placeholder in {path}"
       let status ← match stx[2].getOptional? with
-        | none => pure ``Std.Http.Status.ok
-        | some code => do
-          unless verb == ``Leanbolt.post do throwErrorAt code "Only POST accepts a status"
+        | none => pure none
+        | some code =>
           match code.isNatLit? with
-          | some 200 => pure ``Std.Http.Status.ok
-          | some 201 => pure ``Std.Http.Status.created
-          | some 202 => pure ``Std.Http.Status.accepted
-          | _ => throwErrorAt code "Expected 200, 201 or 202"
+          | some 200 => pure (some ``Std.Http.Status.ok)
+          | some 201 => pure (some ``Std.Http.Status.created)
+          | some 202 => pure (some ``Std.Http.Status.accepted)
+          | some 204 => pure (some ``Std.Http.Status.noContent)
+          | _ => throwErrorAt code "Expected 200, 201, 202 or 204"
       return { verb, path, captures, status }
   }
 
@@ -78,7 +78,7 @@ private def adapt (e : Endpoint) (fn : Expr) (args : List Expr) (bodyType : Expr
       throwError "Expected a nondependent explicit argument at '{d.userName}'"
     let explicit := (← synthInstance? (mkApp (mkConst ``Extract) argType)).isSome
     if !explicit && (d.userName.isAnonymous || d.userName.hasMacroScopes) then
-      throwError "Cannot infer HTTP input for an unnamed or macro-generated parameter; name the parameter or wrap it in Query, Path, Header or Body"
+      throwError "Cannot infer HTTP input for an unnamed or macro-generated parameter. Name the parameter or wrap it in Query, Path, Header or Body"
     let ty ← inputType e d.userName argType
     let head ← whnf ty
     let mut rest := remaining
@@ -110,9 +110,10 @@ private def makeRoute (id : Ident) (store : Option Syntax) : TermElabM Expr := w
   let handler ← forallTelescope fnType fun args bodyType => do
     let bodyType ← instantiateMVars bodyType
     adapt e fn args.toList bodyType e.captures false
-  let args := #[none, some (mkStrLit e.path), some handler, none]
-  let args := if e.verb == ``Leanbolt.post then args.push (some (mkConst e.status)) else args
-  mkAppOptM e.verb args
+  let status ← match e.status with
+    | some status => pure (Lean.mkConst status)
+    | none => mkAppOptM ``Handler.defaultStatus #[some (← inferType handler), none]
+  mkAppOptM e.verb #[none, some (mkStrLit e.path), some handler, none, some status]
 
 private def makeRoutes (ids : Array Ident) (store : Option Syntax) : TermElabM Expr := do
   let routes ← ids.mapM (makeRoute · store)

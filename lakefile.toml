@@ -3,7 +3,7 @@ version = "0.1.0"
 description = "Typed JSON APIs with request validation and OpenAPI generation for Lean 4"
 license = "Apache-2.0"
 defaultTargets = ["Leanbolt", "leanbolt-demo"]
-testDriver = "leanbolt_test"
+testDriver = "«leanbolt-test»"
 
 [[require]]
 name = "leandantic"
@@ -15,8 +15,8 @@ name = "Leanbolt"
 
 [[lean_exe]]
 name = "leanbolt-demo"
-root = "Main"
+root = "Demo.Main"
 
 [[lean_exe]]
-name = "leanbolt_test"
-root = "TestMain"
+name = "leanbolt-test"
+root = "LeanboltTest"

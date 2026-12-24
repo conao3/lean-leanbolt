@@ -36,7 +36,7 @@ private structure Entry where
   segments : List Segment
   route : Route
 
-/-- A built-in `GET` page. It answers every method on its path, ahead of user routes. -/
+/-- A built-in `GET` page. It answers every method on its path ahead of user routes. -/
 private structure Page where
   segments : List Segment
   reply : Reply
@@ -63,8 +63,12 @@ private def builtinPages (app : App) : Except String (List Page) := do
 private def checkRoute (pages : List Page) (r : Route) : Except String Entry := do
   unless [.get, .post, .put, .patch, .delete].contains r.method do
     throw s!"Unsupported method '{r.method}' (expected GET, POST, PUT, PATCH or DELETE)"
-  unless [Std.Http.Status.ok, .created, .accepted].contains r.status do
-    throw s!"Unsupported success status {r.status.toCode} (expected 200, 201 or 202)"
+  unless [Std.Http.Status.ok, .created, .accepted, .noContent].contains r.status do
+    throw s!"Unsupported success status {r.status.toCode} (expected 200, 201, 202 or 204)"
+  if r.status == .noContent && r.output.isSome then
+    throw "Status 204 requires a handler that returns Unit"
+  if r.status != .noContent && r.output.isNone then
+    throw s!"A handler that returns Unit requires status 204, got {r.status.toCode}"
   let segments ← parseTemplate r.template
   if pages.any (·.segments == segments) then throw s!"Reserved path '{r.template}'"
   let captures := captureNames segments
@@ -83,8 +87,9 @@ private def checkRoute (pages : List Page) (r : Route) : Except String Entry := 
     | .header =>
       if (Std.Http.Header.Name.ofString? norm).map (·.value) != some norm then
         throw s!"Invalid header name '{p.name}'"
-      if ["content-type", "authorization", "accept"].contains norm then
+      if norm == "content-type" then
         throw s!"Reserved header '{p.name}' cannot be extracted"
+    | .bearer => pure ()
     | .query =>
       unless validName p.name do throw s!"Invalid query parameter name '{p.name}'"
     | .path =>
@@ -153,16 +158,23 @@ structure CompiledApp where
   private mk ::
   private entries : List Entry
   private pages : List Page
+  maxBodyBytes : Nat
+  onError : IO.Error → IO Unit
   openapi : Json
 
 def App.compile (app : App) : Except String CompiledApp := do
   let pages ← builtinPages app
+  let mut ids := []
+  for id in app.routes.filterMap (·.operationId) do
+    if id.isEmpty then throw "operationId must not be empty"
+    if ids.contains id then throw s!"Duplicate operationId '{id}'"
+    ids := id :: ids
   let mut entries := []
   for r in app.routes do
     let e ← (checkRoute pages r).mapError fun msg => s!"{r.method} {r.template}: {msg}"
     for other in entries do checkPair e other
     entries := e :: entries
-  return ⟨prioritize entries, pages, OpenAPI.document app⟩
+  return ⟨prioritize entries, pages, app.maxBodyBytes, app.onError, OpenAPI.document app⟩
 
 private def bindPath (segments : List Segment) (path : List String) : Option Pairs := do
   guard (segments.length == path.length)
@@ -215,35 +227,65 @@ private def validJsonContentType (headers : Pairs) : Bool :=
 
 def tooLarge : Reply := .error .payloadTooLarge "Request body too large"
 
-private def wrongMethod (methods : List Std.Http.Method) : Reply :=
-  { Reply.error .methodNotAllowed "Method not allowed" with allow := methods }
+/-- Methods for an `Allow` header. `GET` implies `HEAD`, and every path answers `OPTIONS`. -/
+private def allowed (methods : List Std.Http.Method) : List Std.Http.Method :=
+  methods ++ (if methods.contains .get then [.head] else []) ++ [.options]
 
-def CompiledApp.handle (app : CompiledApp) (request : Std.Http.Request.Head)
-    (bytes : ByteArray := .empty) : IO Reply := do
-  if exceedsLimit maxBodyBytes 0 bytes.size then return tooLarge
-  let badURI := Reply.error .badRequest "Invalid request target"
+private def otherMethod (request : Std.Http.Method) (methods : List Std.Http.Method) : Reply :=
+  if request == .options then { status := .noContent, allow := allowed methods }
+  else { Reply.error .methodNotAllowed "Method not allowed" with allow := allowed methods }
+
+/-- What remains after routing on the request head. -/
+inductive Dispatch where
+  /-- The answer does not depend on the body. -/
+  | reply (action : IO Reply)
+  /-- The answer needs the complete body. -/
+  | withBody (action : ByteArray → IO Reply)
+
+private def CompiledApp.invoke (app : CompiledApp) (route : Route) (inputs : Inputs) : IO Reply := do
+  try route.run inputs
+  catch e =>
+    try app.onError e catch _ => pure ()
+    return .error .internalServerError "Internal server error"
+
+/-- Route a request by its head, so `404`, `405`, `401` and `415` need no body. -/
+def CompiledApp.dispatch (app : CompiledApp) (request : Std.Http.Request.Head) : Dispatch := Id.run do
+  let answer := fun reply => Dispatch.reply (pure reply)
+  if request.method == .options && request.uri matches .asteriskForm then
+    let methods := app.entries.map (·.route.method)
+    return answer (otherMethod .options (if app.pages.isEmpty then methods else .get :: methods).eraseDups)
+  let badURI := answer (.error .badRequest "Invalid request target")
   unless request.uri.path.absolute do return badURI
   let some path := request.uri.path.segments.toList.mapM decodeSegment | return badURI
   let some query := decodeQuery request.uri | return badURI
+  let method := if request.method == .head then .get else request.method
   if let some page := app.pages.find? fun p => (bindPath p.segments path).isSome then
-    if request.method != .get then return wrongMethod [.get]
-    return page.reply
-  let mut allow : List Std.Http.Method := []
+    return answer (if method == .get then page.reply else otherMethod method [.get])
+  let mut methods : List Std.Http.Method := []
   for entry in app.entries do
     if let some bindings := bindPath entry.segments path then
-      if entry.route.method == request.method then
+      let route := entry.route
+      if route.method == method then
         let headers := request.headers.toList.map fun (k, v) => (k.value, toString v)
-        let mut body := ""
-        if entry.route.params.any (·.source == .body) then
-          unless validJsonContentType headers do
-            return .error .unsupportedMediaType "Expected application/json"
-          let some decoded := String.fromUTF8? bytes
-            | return .error .badRequest "Invalid UTF-8"
-          body := decoded
-        return ← entry.route.run ⟨bindings, query, headers, body⟩
-      unless allow.contains entry.route.method do
-        allow := allow ++ [entry.route.method]
-  unless allow.isEmpty do return wrongMethod allow
-  return .error .notFound "Not found"
+        if route.params.any (·.source == .bearer) && (bearerToken? headers).isNone then
+          return answer (ApiError.unauthorized "Bearer token required").reply
+        let inputs : Inputs := ⟨bindings, query, headers, "", app.maxBodyBytes⟩
+        unless route.params.any (·.source == .body) do return .reply (app.invoke route inputs)
+        unless validJsonContentType headers do
+          return answer (.error .unsupportedMediaType "Expected application/json")
+        return .withBody fun bytes => do
+          let some body := String.fromUTF8? bytes | return .error .badRequest "Invalid UTF-8"
+          app.invoke route { inputs with body }
+      unless methods.contains route.method do methods := methods ++ [route.method]
+  if methods.isEmpty then return answer (.error .notFound "Not found")
+  return answer (otherMethod method methods)
+
+/-- Answer a request in memory. Routes without a `Body` ignore `bytes`. -/
+def CompiledApp.handle (app : CompiledApp) (request : Std.Http.Request.Head)
+    (bytes : ByteArray := .empty) : IO Reply :=
+  match app.dispatch request with
+  | .reply action => action
+  | .withBody action =>
+    if exceedsLimit app.maxBodyBytes 0 bytes.size then return tooLarge else action bytes
 
 end Leanbolt

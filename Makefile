@@ -6,7 +6,7 @@ check: check-stack check-toolchain format-check keel test
 
 .PHONY: build
 build:
-	lake build --wfail Leanbolt leanbolt-demo leanbolt_test
+	lake build --wfail Leanbolt leanbolt-demo leanbolt-test
 
 .PHONY: test
 test:
@@ -18,7 +18,7 @@ format-check:
 
 .PHONY: keel
 keel: build
-	leankeel --output text source check-source --config leankeel.toml --paths Leanbolt.lean Leanbolt Main.lean TestMain.lean
+	leankeel --output text source check-source --config leankeel.toml --paths Leanbolt.lean Leanbolt Demo/Main.lean LeanboltTest.lean
 
 .PHONY: audit
 audit:

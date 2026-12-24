@@ -16,8 +16,9 @@ together. The Nix build checks the revision and builds from a local copy.
   `Handler.lean`, `OpenAPI.lean`, `Router.lean`, `Server.lean`,
   `Decorators.lean`): public library modules. `App` and `Route` live in
   `Leanbolt/Handler.lean`.
-- `Main.lean`: runnable inventory demo executable (`leanbolt-demo`).
-- `TestMain.lean`: unit and in-memory handler test driver (`leanbolt_test`).
+- `Demo/Main.lean`: runnable inventory demo executable (`leanbolt-demo`).
+- `LeanboltTest.lean`: test driver (`leanbolt-test`) for unit, in-memory handler
+  and live socket tests.
 - `audit/`: separate Lake package running `leanassay` mutation checks against
   `Leanbolt.exceedsLimit`.
 - `examples/sqlite-inventory/`: standalone Lake package implementing the same
@@ -37,7 +38,8 @@ together. The Nix build checks the revision and builds from a local copy.
   Install Lefthook locally only if compatible with the active hooks.
 - Run `nix build` to build and test the demo in isolation. Run `nix run . -- 0`
   for an ephemeral loopback port (`leanbolt-demo --help` prints usage). The
-  first stdout line on normal startup is the listening port number.
+  first stdout line on normal startup is the listening port number. The URL for
+  people goes to stderr.
 - Run `nix develop -c make audit` separately after editing functions or proofs.
   Keep the audit package independent of the ordinary test build.
 - If a workflow changes, regenerate and verify its lock with
@@ -55,11 +57,15 @@ together. The Nix build checks the revision and builds from a local copy.
 - In `Leanbolt/Router.lean`, the sort used by `App.compile` preserves all
   entries and places fully literal paths before paths with captures of the
   same length. Parsing, conflict rejection, binding, method fallback across
-  matching templates and dispatch are tested in `TestMain.lean`.
+  matching templates and dispatch are tested in `LeanboltTest.lean`.
 - `Leanbolt/BodyLimit.lean` proves the remaining-capacity rule and invariance
   under chunk splitting for natural byte counts. Both the stream reader and
-  the in-memory handler use `exceedsLimit`. The proofs assume accurate byte
+  the in-memory handler use `exceedsLimit` with `App.maxBodyBytes`. The proofs assume accurate byte
   counts. They do not cover transport behavior or JSON parsing.
+- `CompiledApp.dispatch` decides `401`, `404`, `405` and `415` from the request
+  head. Keep body reads behind its `withBody` result.
+- `Respond` skips response validation only through a `Codec.LawfulStrict`
+  instance. The `#guard` checks in `LeanboltTest.lean` pin which types skip it.
 - `leankeel.toml` applies six checks to the library, demo and tests.
   `scripts/Audit.lean` checks transitive axiom dependencies by library module.
   `audit/Audit/BodyLimit.lean` targets the executable byte-count decision.

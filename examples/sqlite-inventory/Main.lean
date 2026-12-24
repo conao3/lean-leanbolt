@@ -118,4 +118,5 @@ def main (args : List String) : IO Unit := do
   let some addr := server.localAddr | throw (IO.userError "No local address")
   IO.println addr.port
   (← IO.getStdout).flush
+  IO.eprintln s!"leanbolt-sqlite-demo is running at http://127.0.0.1:{addr.port} (API docs at /docs)"
   Std.Async.Async.block server.waitShutdown

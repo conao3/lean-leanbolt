@@ -39,8 +39,8 @@
               ./lean-toolchain
               ./Leanbolt.lean
               ./Leanbolt
-              ./TestMain.lean
-              ./Main.lean
+              ./LeanboltTest.lean
+              ./Demo
             ];
           };
         in
@@ -60,7 +60,7 @@
                 substituteInPlace lakefile.toml \
                   --replace-fail 'git = "${dependency.url}"' 'path = "leandantic"' \
                   --replace-fail 'rev = "${dependency.inputRev}"' ""
-                lake build --wfail Leanbolt leanbolt-demo leanbolt_test
+                lake build --wfail Leanbolt leanbolt-demo leanbolt-test
                 lake test
                 runHook postBuild
               '';

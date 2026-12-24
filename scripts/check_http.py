@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import select
+import socket
 import subprocess
 from difflib import unified_diff
 from http.client import HTTPConnection
@@ -23,6 +24,72 @@ ERROR_SCHEMA = {
     "properties": {"detail": {"type": "string"}},
     "additionalProperties": False,
 }
+
+
+PAGE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def allow_set(headers):
+    return set(map(str.strip, headers["Allow"].split(",")))
+
+
+def check_methods(port):
+    def bodyless(method, url):
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request(method, url)
+            response = conn.getresponse()
+            assert response.read() == b""
+        finally:
+            conn.close()
+        print(method, url, response.status)
+        return response
+
+    for url, media in [
+        ("/openapi.json", "application/json"),
+        ("/docs", "text/html"),
+        ("/items", "application/json"),
+    ]:
+        head = bodyless("HEAD", url)
+        assert head.status == 200 and head.headers.get_content_type() == media
+        assert int(head.headers["Content-Length"]) > 0
+    assert bodyless("HEAD", "/items/999").status == 404
+    for url, allow in [
+        ("/openapi.json", PAGE_METHODS),
+        ("/items", PAGE_METHODS | {"POST"}),
+        ("*", PAGE_METHODS | {"POST"}),
+    ]:
+        options = bodyless("OPTIONS", url)
+        assert options.status == 204 and allow_set(options.headers) == allow, options.headers
+    assert bodyless("OPTIONS", "/items/1").status == 204
+
+
+def check_early_replies(port):
+    """The server answers before the body arrives and keeps the connection usable."""
+    body = b"x" * 1024
+    for path, media, status in [("/unknown", "application/json", b"404"), ("/items", "text/plain", b"415")]:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+            stream = sock.makefile("rb")
+
+            def reply():
+                line = stream.readline()
+                length = 0
+                while (header := stream.readline()) != b"\r\n":
+                    name, _, value = header.partition(b":")
+                    if name.lower() == b"content-length":
+                        length = int(value)
+                return line.split()[1], stream.read(length)
+
+            sock.sendall(
+                f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {media}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n".encode()
+            )
+            code, _ = reply()
+            assert code == status, (path, code)
+            sock.sendall(body + b"GET /items HTTP/1.1\r\nHost: x\r\n\r\n")
+            code, content = reply()
+            assert code == b"200" and json.loads(content) == [], (path, code, content)
+        print("POST", path, status.decode(), "before the body")
 
 
 def check_cli():
@@ -77,9 +144,9 @@ def check_api(port):
             error_validator.validate(value)
         if expected == 405:
             assert allow is not None, f"Missing allow expectation for 405 on {method} {url}"
-            assert set(map(str.strip, response.headers["Allow"].split(","))) == set(allow)
+            assert allow_set(response.headers) == set(allow)
         elif allow is not None:
-            assert set(map(str.strip, response.headers["Allow"].split(","))) == set(allow)
+            assert allow_set(response.headers) == set(allow)
         if expected == 422:
             assert value["detail"]
             assert all(set(e) == {"loc", "code", "msg"} for e in value["detail"])
@@ -100,7 +167,7 @@ def check_api(port):
         )
         raise AssertionError("Inventory OpenAPI contract changed\n" + "\n".join(diff))
     assert spec["openapi"] == "3.1.0"
-    request("POST", "/openapi.json", 405, allow={"GET"})
+    request("POST", "/openapi.json", 405, allow=PAGE_METHODS)
     for url, script in [
         ("/docs", "swagger-ui-dist@"),
         ("/redoc", "redoc@"),
@@ -118,7 +185,7 @@ def check_api(port):
         assert page.headers["Content-Type"] == "text/html; charset=utf-8", page.headers["Content-Type"]
         assert "<title>Inventory</title>" in html and '"/openapi.json"' in html
         assert f"https://cdn.jsdelivr.net/npm/{script}" in html
-        request("POST", url, 405, allow={"GET"})
+        request("POST", url, 405, allow=PAGE_METHODS)
     paths = spec["paths"]
     by_id = "/items/{id}"
     assert set(paths["/items"]) == {"get", "post"}
@@ -146,6 +213,7 @@ def check_api(port):
     assert request("GET", "/items?q=zzz", 200) == []
     request("GET", "/items/999", 404, template=by_id)
     assert request("GET", "/items/abc", 422, template=by_id) == [["path", "id"]]
+    assert request("GET", "/items/01", 422, template=by_id) == [["path", "id"]]
     assert request("GET", "/items?q=a&q=b", 422) == [["query", "q"]]
     for bad, fields in [
         ({}, ["name"]),
@@ -170,8 +238,8 @@ def check_api(port):
     assert third == {"id": 3, "name": "limit", "quantity": 1}
     request("POST", "/items", 413, boundary + b" ")
     request("POST", "/items", 413, iter([b" " * 65536] * 17))
-    request("DELETE", "/items", 405, allow={"GET", "POST"})
-    request("DELETE", "/items/1", 405, template=by_id, allow={"GET"})
+    request("DELETE", "/items", 405, allow=PAGE_METHODS | {"POST"})
+    request("DELETE", "/items/1", 405, template=by_id, allow=PAGE_METHODS)
     request("GET", "/unknown", 404)
     assert request("GET", "/items", 200) == [first, second, third]
 
@@ -233,7 +301,12 @@ if __name__ == "__main__":
                 code = server.poll()
                 err = server.stderr.read()
                 raise RuntimeError(f"leanbolt-demo exited before printing port (exit={code}): {err.strip()}")
-            check_api(int(line))
+            port = int(line)
+            banner = server.stderr.readline()
+            assert f"http://127.0.0.1:{port} " in banner, banner
+            check_methods(port)
+            check_early_replies(port)
+            check_api(port)
         finally:
             server.terminate()
             try:

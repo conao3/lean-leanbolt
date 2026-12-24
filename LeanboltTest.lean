@@ -36,14 +36,19 @@ def checkRoutes : IO Unit := do
     ([get "/{s}" echo, put "/{id}" (fun (_ : Path "id" Nat) => staticValue)], "Conflicting routes"),
     ([get "/{s}/info" echo, get "/books/{s}" echo], "Conflicting routes"),
     ([post "/" (fun (_ : Body Payload) => payload)], "Duplicate body parameter"),
-    ([post "/" payload (status := .noContent)], "Unsupported success status 204"),
+    ([post "/" payload (status := .noContent)], "Status 204 requires a handler that returns Unit"),
+    ([get "/" staticValue (status := .partialContent)], "Unsupported success status 206"),
+    ([get "/" (pure () : IO Unit) (status := .ok)],
+      "A handler that returns Unit requires status 204, got 200"),
+    ([{ get "/" staticValue with operationId := some "a" },
+      { get "/x" staticValue with operationId := some "a" }], "Duplicate operationId 'a'"),
+    ([{ get "/" staticValue with operationId := some "" }], "operationId must not be empty"),
     ([get "/" (fun (_ _ : Query "x" Nat) => staticValue)], "Duplicate query parameter 'x'"),
     ([get "/" (fun (_ : Header "X" String) (_ : Header "x" String) => staticValue)],
       "Duplicate header parameter 'x'"),
-    ([get "/" (fun (_ : Header "Authorization" String) => staticValue)],
-      "Reserved header 'authorization' cannot be extracted"),
-    ([{ (get "/" staticValue) with params := [⟨.header, "Authorization", .null, true⟩] }],
-      "Reserved header 'Authorization' cannot be extracted"),
+    ([get "/" (fun (_ : Header "Content-Type" String) => staticValue)],
+      "Reserved header 'Content-Type' cannot be extracted"),
+    ([get "/" (fun (_ _ : BearerToken) => staticValue)], "Duplicate bearer parameter"),
     ([get "/" (fun (_ : Header "Bad Header" String) => staticValue)], "Invalid header name"),
     ([get "/" (fun (_ : Query "bad name" String) => staticValue)],
       "Invalid query parameter name 'bad name'"),
@@ -60,6 +65,9 @@ def checkRoutes : IO Unit := do
   let rootReply ← rootApp.handle { method := .get, version := .v11, uri := .originForm! "/" }
   requireOk (rootReply.status == .ok && rootReply.json == .str "static") "Root route '/' failed"
   IO.println s!"Rejected {invalid.length} invalid route sets with verified diagnostics"
+
+/-- `Allow` for a path that only answers `GET`. -/
+def pageMethods : List Std.Http.Method := [.get, .head, .options]
 
 def isPage (reply : Reply) (needles : List String) : Bool :=
   reply.status == .ok && reply.html.any fun html => needles.all fun s => html.contains s
@@ -78,10 +86,13 @@ def checkDocs : IO Unit := do
     ("/scalar", ["@scalar/api-reference@1.89.0/", "url: \"/openapi.json\""])
   ] do
     requireOk (isPage (← request app .get url) ("<title>Inventory</title>" :: needles)) s!"GET {url}"
-    for m in [Std.Http.Method.post, .put, .delete, .head] do
+    for m in [Std.Http.Method.post, .put, .delete] do
       let r ← request app m url
-      requireOk (r.status == .methodNotAllowed && r.allow == [.get] && r.html.isNone)
-        s!"{m} {url} expected 405 Allow: GET"
+      requireOk (r.status == .methodNotAllowed && r.allow == pageMethods && r.html.isNone)
+        s!"{m} {url} expected 405 Allow: GET, HEAD, OPTIONS"
+    requireOk (isPage (← request app .head url) needles) s!"HEAD {url}"
+    let options ← request app .options url
+    requireOk (options.status == .noContent && options.allow == pageMethods) s!"OPTIONS {url}"
   requireOk ((← request app .get "/other").json == .str "other") "Capture route beside docs failed"
   requireOk ((app.openapi.getObjVal? "paths").toOption.any fun paths =>
     !paths.compress.contains "docs") "Docs pages leaked into the OpenAPI document"
@@ -96,7 +107,7 @@ def checkDocs : IO Unit := do
   requireOk (isPage (← request moved .get "/") ["swagger-ui", "\"/spec.json\""]) "Swagger UI at root"
   requireOk ((← request moved .get "/custom").html == some "A&B|/spec.json") "Custom renderer"
   requireOk ((← request moved .get "/spec.json").json == moved.openapi) "Moved OpenAPI document"
-  requireOk ((← request moved .post "/spec.json").allow == [.get]) "POST /spec.json expected Allow: GET"
+  requireOk ((← request moved .post "/spec.json").allow == pageMethods) "POST /spec.json Allow"
   requireOk ((← request moved .get "/docs").json == .str "static") "User route on a released docs path"
   requireOk ((← request moved .post "/openapi.json").json == .str "static") "Released OpenAPI path"
   expect404 moved ["/redoc", "/scalar"]
@@ -171,7 +182,8 @@ def inspectScalars (n : Query "n" Nat) (i : Query "i" Int) (b : Query "b" Bool) 
 
 def checkHandlers : IO Unit := do
   let calls ← IO.mkRef 0
-  let app ← IO.ofExcept (App.compile { routes := [
+  let failures ← IO.mkRef (#[] : Array String)
+  let app ← IO.ofExcept (App.compile { onError := fun e => failures.modify (·.push (toString e)), routes := [
     get "/echo/{s}" echo, get "/echo/fixed" staticValue,
     put "/items/{id}" (update calls),
     patch "/items/{id}" (fun (id : Path "id" Nat) => (pure id.val : IO Nat)),
@@ -221,6 +233,9 @@ def checkHandlers : IO Unit := do
   for url in ["/error", "/invalid"] do
     let failure ← request .get url "" ""
     requireOk (failure.status == .internalServerError && !failure.json.compress.contains "private") url
+  let causes ← failures.get
+  requireOk (causes.size == 2 && causes[0]!.contains "private" && causes[1]!.contains "Invalid response"
+    && causes[1]!.contains "order") s!"Unexpected onError calls {causes}"
   requireOk ((← request .patch "/items/3" "" "").json == Lean.toJson 3) "PATCH"
   requireOk ((← request .delete "/items/3" "" "").status == .ok) "DELETE"
 
@@ -235,15 +250,15 @@ def checkHandlers : IO Unit := do
   requireOk (putFixed.status == .ok && putFixed.json == .str "static") "Expected PUT /echo/fixed 200"
   let delFixed ← fallbackApp.handle { method := .delete, version := .v11, uri := .originForm! "/echo/fixed" }
   requireOk (delFixed.status == .methodNotAllowed &&
-      delFixed.allow.contains .put && delFixed.allow.contains .get && delFixed.allow.length == 2)
-    s!"Expected Allow with PUT and GET, got {delFixed.allow}"
+      delFixed.allow == [.put, .get, .head, .options])
+    s!"Expected Allow with PUT, GET, HEAD and OPTIONS, got {delFixed.allow}"
 
   -- /openapi.json method handling
   let getSpec ← app.handle { method := .get, version := .v11, uri := .originForm! "/openapi.json" }
   requireOk (getSpec.status == .ok) "GET /openapi.json failed"
   let postSpec ← app.handle { method := .post, version := .v11, uri := .originForm! "/openapi.json" }
-  requireOk (postSpec.status == .methodNotAllowed && postSpec.allow == [.get])
-    "POST /openapi.json expected 405 Allow: GET"
+  requireOk (postSpec.status == .methodNotAllowed && postSpec.allow == pageMethods)
+    "POST /openapi.json expected 405"
 
   -- Trailing slash and empty segment -> 404
   for url in ["/items/", "//items", "/echo/fixed/", "//echo/fixed"] do
@@ -262,7 +277,7 @@ def checkHandlers : IO Unit := do
     let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
     requireOk (r.status == .badRequest) s!"Expected 400 for {url}, got {r.status}"
 
-  -- All 4 ApiError variants
+  -- ApiError variants with a fixed status
   for (kind, status, detail) in [
     ("bad", Std.Http.Status.badRequest, "bad input"),
     ("forbidden", .forbidden, "denied"),
@@ -343,11 +358,24 @@ def checkHandlers : IO Unit := do
     "/scalars?n=0&i=0&b=TRUE",
     "/scalars?n=0&i=0&b=False",
     "/scalars?n=&i=&b=",
+    "/scalars?n=007&i=0&b=true",
+    "/scalars?n=1_000&i=0&b=true",
+    "/scalars?n=%2B1&i=0&b=true",
+    "/scalars?n=0&i=-0&b=true",
+    "/scalars?n=0&i=-07&b=true",
+    "/scalars?n=0&i=1_0&b=true",
     s!"/scalars?n={overDigits}&i=0&b=true",
     s!"/scalars?n=0&i=-{overDigits}&b=true"
   ] do
     let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
     requireOk (r.status == .unprocessableEntity) s!"Expected 422 for scalar boundary {url}, got {r.status}"
+
+  let atLimit := String.ofList (List.replicate 4096 '9')
+  for (url, expected) in [("/scalars?n=0&i=0&b=true", "0/0/true"), ("/scalars?n=10&i=-10&b=false", "10/-10/false"),
+      (s!"/scalars?n={atLimit}&i=0&b=true", s!"{atLimit}/0/true"),
+      (s!"/scalars?n=0&i=-{atLimit}&b=true", s!"0/-{atLimit}/true")] do
+    let r ← app.handle { method := .get, version := .v11, uri := .originForm! url }
+    requireOk (r.json == .str expected) s!"Expected canonical integers to decode for {url.take 40}"
 
   IO.println "Typed handlers, routing, validation and response checks passed"
 
@@ -533,7 +561,7 @@ def checkDecorators : IO Unit := do
   let missing ← send reader .post "/entries" r#"{"title":"gamma","count":1}"#
   requireOk (missing.status == .notFound) "Read-only app accepted a POST"
   let blocked ← send reader .put "/entries/1?reason=x" r#"{"title":"beta","count":3}"#
-  requireOk (blocked.status == .methodNotAllowed && blocked.allow == [.get])
+  requireOk (blocked.status == .methodNotAllowed && blocked.allow == pageMethods)
     "Read-only app accepted a PUT"
   let invalid ← send writer .put "/entries/one" r#"{"title":"","count":0}"#
   requireOk (invalid.status == .unprocessableEntity) "Expected an aggregated 422"
@@ -554,8 +582,229 @@ def checkDecorators : IO Unit := do
   requireOk ((← send reader .get "/entries/1" "").status == .notFound) "Deleted entry still readable"
   IO.println "Decorator routing, OpenAPI parity and validation checks passed"
 
+/-! ## Authentication, errors, response headers and metadata -/
+
+example : Leandantic.Codec.LawfulStrict (Leandantic.DefaultCodec.codec (α := List Payload)) :=
+  inferInstance
+example : Leandantic.Codec.LawfulStrict (Leandantic.DefaultCodec.codec (α := Option Payload)) :=
+  inferInstance
+
+-- Proved codecs skip response validation. `Period` has a cross-field rule and keeps it.
+#guard !Respond.revalidates String
+#guard !Respond.revalidates (List (Option Payload))
+#guard !Respond.revalidates (WithHeaders Payload)
+#guard Respond.revalidates Period
+#guard Respond.revalidates (List Period)
+
+@[get "/me"]
+def whoami (token : BearerToken) (limit : Option Nat) : ApiM String := do
+  if token.val != "secret" then throw (.unauthorized "Unknown token")
+  return s!"{token.val}/{limit}"
+
+@[put "/uploads" 201]
+def upload (_auth : BearerToken) (body : Payload) : IO (WithHeaders String) :=
+  pure ⟨body.title.val, [("Location", "/uploads/1"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")]⟩
+
+@[delete "/uploads"]
+def clearUploads : IO Unit := pure ()
+
+@[patch "/uploads" 202]
+def touchUploads : ApiM Unit := pure ()
+
+def inspectHeaders (auth : Header "Authorization" (Option String)) (accept : Header "Accept" (List String))
+    (ids : Header "X-Ids" (List Nat)) : IO String :=
+  pure s!"{auth.val}/{accept.val}/{ids.val}"
+
+def failWith (kind : Path "kind" String) : ApiM String := do
+  match kind.val with
+  | "unauthorized" => throw (.unauthorized "sign in")
+  | "slow" => throw (.tooManyRequests "slow down")
+  | "later" => throw (.tooManyRequests "slow down" (retryAfter := some 30))
+  | "gone" => throw (.custom .gone "gone" [("X-Reason", "expired")])
+  | "success" => throw (.custom .ok "not an error")
+  | _ => return "ok"
+
+def badHeader (kind : Path "kind" String) : IO (WithHeaders String) :=
+  pure ⟨"x", [match kind.val with
+    | "name" => ("Bad Name", "x")
+    | "value" => ("X-Note", "a\r\nSet-Cookie: x=1")
+    | _ => ("Content-Length", "0")]⟩
+
+def checkResponses : IO Unit := do
+  let failures ← IO.mkRef (0 : Nat)
+  let accepted ← IO.ofExcept (App.compile { routes := routes% [clearUploads] })
+  requireOk ((← send accepted .delete "/uploads" "").status == .noContent) "Unit handler expected 204"
+  match App.compile { routes := routes% [touchUploads] } with
+  | .ok _ => throw (IO.userError "Accepted a Unit handler with status 202")
+  | .error msg => requireOk (msg.contains "requires status 204, got 202") msg
+  let app ← IO.ofExcept (App.compile {
+    maxBodyBytes := 40
+    onError := fun _ => do failures.modify (· + 1); throw (IO.userError "broken logger")
+    routes := routes% [whoami, upload, clearUploads] ++ [
+      get "/headers" inspectHeaders, get "/fail/{kind}" failWith, get "/bad-header/{kind}" badHeader]
+  })
+  let request := fun (m : Std.Http.Method) (url : String) (headers : Pairs) (body : String) =>
+    app.handle {
+      method := m
+      version := .v11
+      uri := .originForm! url
+      headers := headers.foldl (fun hs (k, v) => hs.insert! k v) .empty } body.toUTF8
+  let json := ("Content-Type", "application/json")
+  let auth := ("Authorization", "bearer  secret")
+
+  requireOk ((← request .get "/me?limit=3" [auth] "").json == .str "secret/(some 3)") "Bearer token"
+  for headers in [[], [("Authorization", "Basic secret")], [("Authorization", "Bearer")],
+      [("Authorization", "Bearer a b")], [auth, auth], [("Authorization", "Bearer ==")]] do
+    let r ← request .get "/me?limit=bad" headers ""
+    requireOk (r.status == .unauthorized && r.headers == [("WWW-Authenticate", "Bearer")])
+      s!"Expected 401 for {headers}, got {r.status}"
+  requireOk ((← request .get "/me?limit=bad" [auth] "").status == .unprocessableEntity) "Token then 422"
+  requireOk ((← request .get "/me" [("Authorization", "Bearer other")] "").status == .unauthorized)
+    "Handler rejection expected 401"
+
+  let body := r#"{"title":"tea","count":1}"#
+  let stored ← request .put "/uploads" [auth, json] body
+  requireOk (stored.status == .created && stored.json == .str "tea" &&
+    stored.headers == [("Location", "/uploads/1"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])
+    "Response headers"
+  requireOk ((← request .put "/uploads" [json] body).status == .unauthorized) "401 before the body"
+  let padded := fun (n : Nat) => body ++ String.ofList (List.replicate (n - body.length) ' ')
+  requireOk ((← request .put "/uploads" [auth, json] (padded 40)).status == .created) "Body at the limit"
+  requireOk ((← request .put "/uploads" [auth, json] (padded 41)).status == .payloadTooLarge) "Body limit"
+  requireOk ((← request .put "/uploads" [auth] (padded 41)).status == .unsupportedMediaType)
+    "415 before 413"
+  requireOk ((← request .put "/nowhere" [json] (padded 41)).status == .notFound) "404 before 413"
+  let large ← IO.ofExcept (App.compile { maxBodyBytes := 3 * 1024 * 1024, routes := [post "/" payload] })
+  let big := body ++ String.ofList (List.replicate (2 * 1024 * 1024) ' ')
+  requireOk ((← send large .post "/" big).status == .ok) "Raised body limit"
+
+  let listed ← request .get "/headers"
+    [("Accept", "text/html, application/json"), ("X-Ids", "1, 2,,"), ("x-ids", "3")] ""
+  requireOk (listed.json == .str "none/[text/html, application/json]/[1, 2, 3]")
+    s!"Header lists: {listed.json.compress}"
+  let raw ← request .get "/headers" [("Authorization", "Basic x")] ""
+  requireOk (raw.json == .str "(some (Basic x))/[]/[]") s!"Raw Authorization header: {raw.json.compress}"
+  let badList ← request .get "/headers" [("X-Ids", "1,b")] ""
+  requireOk (badList.status == .unprocessableEntity &&
+    badList.json.compress.contains r#"["header","X-Ids",1]"#) "Header list location"
+
+  for (kind, status, headers) in [
+    ("unauthorized", Std.Http.Status.unauthorized, [("WWW-Authenticate", "Bearer")]),
+    ("slow", .tooManyRequests, []),
+    ("later", .tooManyRequests, [("Retry-After", "30")]),
+    ("gone", .gone, [("X-Reason", "expired")])
+  ] do
+    let r ← request .get s!"/fail/{kind}" [] ""
+    requireOk (r.status == status && r.headers == headers) s!"ApiError {kind}: {r.status}"
+  requireOk ((← failures.get) == 0) "onError ran for expected errors"
+  for url in ["/fail/success", "/bad-header/name", "/bad-header/value", "/bad-header/length"] do
+    let r ← request .get url [] ""
+    requireOk (r.status == .internalServerError && r.headers.isEmpty) s!"{url} expected 500"
+  requireOk ((← failures.get) == 4) "onError expected once per 500"
+
+  let head ← request .head "/me" [auth] ""
+  requireOk (head.status == .ok && head.json == .str "secret/none") "HEAD runs the GET route"
+  requireOk ((← request .head "/uploads" [] "").status == .methodNotAllowed) "HEAD without GET"
+  let options ← request .options "/uploads" [] ""
+  requireOk (options.status == .noContent && options.allow.contains .put && options.allow.contains .delete &&
+    options.allow.contains .options && !options.allow.contains .head) s!"OPTIONS {options.allow}"
+  requireOk ((← request .options "/nowhere" [] "").status == .notFound) "OPTIONS on an unknown path"
+  let server ← app.handle { method := .options, version := .v11, uri := .asteriskForm }
+  requireOk (server.status == .noContent && server.allow.eraseDups == server.allow &&
+    [Std.Http.Method.get, .put, .delete, .head, .options].all server.allow.contains) "OPTIONS *"
+  IO.println "Authentication, error, header and method checks passed"
+
+def checkOpenAPI : IO Unit := do
+  let app ← IO.ofExcept (App.compile { routes := [
+    get "/" staticValue,
+    { get "/a-b" staticValue with
+      summary := some "Short", description := some "Long", tags := ["one", "two"] },
+    get "/a/b" staticValue,
+    { get "/named" staticValue with operationId := some "get_a_b_2" },
+    get "/{s}/x" echo,
+    get "/list" (fun (_ : Query "tag" (List Nat)) (_ : Header "X-Ids" (List Nat)) => staticValue),
+    get "/flag" (fun (_ : Header "X-Active" Bool) (_ : Header "Accept" String) => staticValue)
+  ] ++ routes% [whoami, clearUploads] })
+  let operation := fun (path method : String) => IO.ofExcept do
+    (← (← app.openapi.getObjVal? "paths").getObjVal? path).getObjVal? method
+  let field := fun (path method key : String) => do
+    return ((← operation path method).getObjVal? key).toOption
+  for (path, id) in [("/", "get_root"), ("/a-b", "get_a_b"), ("/a/b", "get_a_b_3"),
+      ("/named", "get_a_b_2"), ("/{s}/x", "get_by_s_x")] do
+    requireOk ((← field path "get" "operationId") == some (.str id))
+      s!"operationId of {path}: {← field path "get" "operationId"}"
+  requireOk ((← field "/a-b" "get" "summary") == some (.str "Short") &&
+    (← field "/a-b" "get" "description") == some (.str "Long") &&
+    (← field "/a-b" "get" "tags") == some (Lean.toJson ["one", "two"])) "Route metadata"
+  requireOk ((← field "/" "get" "parameters").isNone && (← field "/" "get" "tags").isNone &&
+    !(← operation "/" "get").compress.contains "422") "Route without inputs"
+  let lists := (← operation "/list" "get").compress
+  requireOk (lists.contains r#""explode":true"# && lists.contains r#""style":"form""# &&
+    lists.contains r#""explode":false"# && lists.contains r#""style":"simple""#) s!"List style {lists}"
+  let flag := ((← field "/flag" "get" "parameters").getD .null).compress
+  requireOk (flag.contains r#""name":"X-Active""# && !flag.contains "Accept") s!"Header names {flag}"
+  let me := (← operation "/me" "get").compress
+  requireOk (me.contains r#""security":[{"bearerAuth":[]}]"# && me.contains r#""401""# &&
+    !me.contains "Authorization") s!"Bearer security {me}"
+  requireOk (app.openapi.compress.contains r#""securitySchemes":{"bearerAuth""#) "Security scheme"
+  let cleared := (← operation "/uploads" "delete").compress
+  requireOk (cleared.contains r#""204":{"description":"Success"}"#) s!"204 response {cleared}"
+  IO.println "OpenAPI metadata checks passed"
+
+/-- Send raw bytes on one connection and return everything received until the server closes it. -/
+def exchange (address : Std.Net.SocketAddress) (raw : String) : IO String :=
+  Std.Async.Async.block do
+    let client ← Std.Async.TCP.Socket.Client.mk
+    client.connect address
+    client.send raw.toUTF8
+    let mut received := ByteArray.empty
+    repeat
+      let some chunk ← client.recv? 65536 | break
+      received := received ++ chunk
+    return String.fromUTF8! received
+
+def checkServer : IO Unit := do
+  let app : App := {
+    maxBodyBytes := 64
+    onError := fun _ => pure ()
+    routes := routes% [upload, clearUploads, ping]
+  }
+  let run := fun (address : Std.Net.SocketAddress) => do
+    -- `generateDate` needs time zone data, which the Nix build sandbox does not have.
+    let server ← app.serveWith
+      { address, maxConnections := 4, serverName := none, generateDate := false }
+    let some bound := server.localAddr | throw (IO.userError "No local address")
+    -- Three requests share the connection. The first two are answered without reading their bodies.
+    let received ← exchange bound <| String.intercalate "\r\n" [
+      "POST /nowhere HTTP/1.1", "Host: x", "Content-Length: 4", "", "lostDELETE /uploads HTTP/1.1",
+      "Host: x", "Content-Length: 4", "", "lostPUT /uploads HTTP/1.1", "Host: x",
+      "Authorization: Bearer t", "Content-Type: application/json", "Content-Length: 25",
+      "Connection: close", "", r#"{"title":"tea","count":1}"#]
+    Std.Async.Async.block server.shutdownAndWait
+    let lower := received.toLower
+    let statuses := (received.splitOn "HTTP/1.1 ").drop 1 |>.map fun part => (part.take 3).toString
+    requireOk (statuses == ["404", "204", "201"]) s!"Statuses {statuses} in {received}"
+    requireOk (received.endsWith "\"tea\"" && lower.contains "location: /uploads/1\r\n" &&
+      lower.contains "set-cookie: a=1\r\n" && lower.contains "set-cookie: b=2\r\n" &&
+      !lower.contains "\r\nserver:") s!"Headers in {received}"
+    let deleted := ((received.splitOn "HTTP/1.1 204")[1]!.splitOn "HTTP/1.1")[0]!.toLower
+    requireOk (!deleted.contains "content-" && deleted.endsWith "\r\n\r\n") s!"204 framing {deleted}"
+  run (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  -- Some sandboxes provide no IPv6 loopback address.
+  let v6 : Std.Net.SocketAddress := .v6 ⟨.ofParts 0 0 0 0 0 0 0 1, 0⟩
+  let available ← try
+      let socket ← Std.Async.TCP.Socket.Server.mk
+      socket.bind v6
+      pure true
+    catch _ => pure false
+  if available then run v6
+  IO.println s!"Live server checks passed (IPv6: {if available then "tested" else "unavailable"})"
+
 def main : IO Unit := do
   checkRoutes
   checkDocs
   checkHandlers
   checkDecorators
+  checkResponses
+  checkOpenAPI
+  checkServer
