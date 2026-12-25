@@ -128,6 +128,9 @@ git = "https://github.com/conao3/lean-leanbolt"
 rev = "v0.1.0"
 ```
 
+This README describes the branch or tag you are viewing. Read it at the tag you
+depend on to see the features of that release.
+
 Stop the inventory demo to free port `8000`. Save this minimal server as
 `Main.lean`. Run `lake update`, `lake build Leanbolt`, and then
 `lake env lean --run Main.lean`.
@@ -426,17 +429,19 @@ for examples covering both attributed handlers and plain route functions.
 
 ## Development
 
-Run the full check suite, the isolated Nix build, and the separate mutation
-audit from the repository root.
+Run the full check suite, the isolated Nix build, the separate mutation audit,
+and the SQLite example checks from the repository root.
 
 ```sh
 nix develop -c make check
 nix build
 nix develop -c make audit
+nix develop -c make check-sqlite
 ```
 
 - `nix develop -c make check` verifies Git-tracked stack files and `lean
-  --version` alignment with `lean-toolchain`, runs `treefmt --ci`, builds
+  --version` alignment with `lean-toolchain`, checks that the `rev` in this
+  README matches the version in `lakefile.toml`, runs `treefmt --ci`, builds
   `Leanbolt`, `leanbolt-demo`, and
   `leanbolt-test` with warnings as errors, checks source rules with
   [leankeel.toml](leankeel.toml), runs `lake test`, audits library axioms with
@@ -449,6 +454,10 @@ nix develop -c make audit
 - `nix develop -c make audit` builds the standalone [audit](audit) package,
   which runs `leanassay` against `exceedsLimit` in
   [audit/Audit/BodyLimit.lean](audit/Audit/BodyLimit.lean).
+- `nix develop -c make check-sqlite` builds
+  [examples/sqlite-inventory](examples/sqlite-inventory) with warnings as errors
+  and runs [scripts/check_http.py](scripts/check_http.py) against it with an
+  in-memory database.
 
 ### Proof scope and test coverage
 

@@ -1,5 +1,5 @@
 .PHONY: check
-check: check-stack check-toolchain format-check keel test
+check: check-stack check-toolchain check-version format-check keel test
 	lake env lean -DwarningAsError=true scripts/Audit.lean
 	python3 scripts/check_http.py
 	bash scripts/check_readme.sh
@@ -23,6 +23,20 @@ keel: build
 .PHONY: audit
 audit:
 	lake -d audit build --wfail
+
+.PHONY: check-sqlite
+check-sqlite:
+	lake -d examples/sqlite-inventory build --wfail
+	LEANBOLT_DB_PATH= LEANBOLT_DEMO=examples/sqlite-inventory/.lake/build/bin/leanbolt-sqlite-demo \
+		python3 scripts/check_http.py
+
+.PHONY: check-version
+check-version:
+	version="$$(sed -n 's/^version = "\(.*\)"$$/\1/p' lakefile.toml)" && \
+		readme="$$(grep -A 1 -Fx 'git = "https://github.com/conao3/lean-leanbolt"' README.md | sed -n 's/^rev = "\(.*\)"$$/\1/p')" && \
+		test -n "$$version" && \
+		test "$$readme" = "v$$version" && \
+		{ test "$${GITHUB_REF_TYPE:-}" != tag || test "$$GITHUB_REF_NAME" = "v$$version"; }
 
 .PHONY: check-toolchain
 check-toolchain:

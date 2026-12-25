@@ -288,19 +288,19 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run with Python assertions enabled")
     if not DEMO.is_file():
-        raise SystemExit(f"{DEMO} not found. Run 'lake build leanbolt-demo' first.")
+        raise SystemExit(f"{DEMO} not found. Build {DEMO.name} first.")
     check_cli()
     with subprocess.Popen([DEMO, "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as server:
         try:
             if not select.select([server.stdout], [], [], 10)[0]:
                 code = server.poll()
                 err = server.stderr.read() if code is not None else ""
-                raise TimeoutError(f"No port from leanbolt-demo (exit={code}): {err.strip()}")
+                raise TimeoutError(f"No port from {DEMO.name} (exit={code}): {err.strip()}")
             line = server.stdout.readline().strip()
             if not line:
                 code = server.poll()
                 err = server.stderr.read()
-                raise RuntimeError(f"leanbolt-demo exited before printing port (exit={code}): {err.strip()}")
+                raise RuntimeError(f"{DEMO.name} exited before printing port (exit={code}): {err.strip()}")
             port = int(line)
             banner = server.stderr.readline()
             assert f"http://127.0.0.1:{port} " in banner, banner

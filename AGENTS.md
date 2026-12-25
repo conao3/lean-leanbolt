@@ -42,6 +42,14 @@ together. The Nix build checks the revision and builds from a local copy.
   people goes to stderr.
 - Run `nix develop -c make audit` separately after editing functions or proofs.
   Keep the audit package independent of the ordinary test build.
+- Run `nix develop -c make check-sqlite` separately after editing the library,
+  `scripts/check_http.py`, `scripts/inventory.openapi.json` or
+  `examples/sqlite-inventory`. It builds the example and runs the HTTP and
+  OpenAPI contract checks against it. CI runs it too.
+- For a release, set `version` in `lakefile.toml` and `rev` in the `README.md`
+  `toml` block together, then tag that commit `v<version>`. `make check-version`,
+  part of `make check`, compares the two, and also the tag name in CI runs for
+  `v*` tags.
 - If a workflow changes, regenerate and verify its lock with
   `gh actions-lock --no-interactive` and `gh actions-lock --verify`.
 - `Leanbolt/Docs.lean` pins each docs CDN file by exact version and SRI hash.
