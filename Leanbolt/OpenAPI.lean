@@ -52,6 +52,7 @@ private def baseId (r : Route) : String :=
 
 /-- Append the first free suffix. One of `used.length + 1` candidates is always free. -/
 private def freshId (used : List String) (base : String) : String :=
+  if !used.contains base then base else
   let candidates := base :: (List.range used.length).map fun i => s!"{base}_{i + 2}"
   (candidates.find? (!used.contains ·)).getD base
 

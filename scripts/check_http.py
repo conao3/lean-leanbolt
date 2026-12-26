@@ -73,8 +73,12 @@ def check_early_replies(port):
 
             def reply():
                 line = stream.readline()
+                if not line:
+                    raise EOFError(f"Missing HTTP status line for {path}")
                 length = 0
                 while (header := stream.readline()) != b"\r\n":
+                    if not header:
+                        raise EOFError(f"Incomplete HTTP headers for {path}")
                     name, _, value = header.partition(b":")
                     if name.lower() == b"content-length":
                         length = int(value)
@@ -144,8 +148,7 @@ def check_api(port):
             error_validator.validate(value)
         if expected == 405:
             assert allow is not None, f"Missing allow expectation for 405 on {method} {url}"
-            assert allow_set(response.headers) == set(allow)
-        elif allow is not None:
+        if allow is not None:
             assert allow_set(response.headers) == set(allow)
         if expected == 422:
             assert value["detail"]
@@ -247,12 +250,15 @@ def check_api(port):
     conn = HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         conn.request("POST", "/items", boundary + b" ", {"Content-Type": "application/json"})
+        post_socket = conn.sock
+        assert post_socket is not None
         too_large = conn.getresponse()
         too_large_body = json.loads(too_large.read())
         assert too_large.status == 413
         assert too_large.headers.get_content_type() == "application/json"
         error_validator.validate(too_large_body)
         conn.request("GET", "/items/1")
+        assert conn.sock is post_socket, "GET reconnected after 413"
         follow_up = conn.getresponse()
         follow_up_body = json.loads(follow_up.read())
         assert follow_up.status == 200
@@ -276,7 +282,6 @@ def check_api(port):
     with ThreadPoolExecutor(max_workers=6) as pool:
         created = list(pool.map(post_concurrent, range(1, 13)))
     created_ids = [item["id"] for item in created]
-    assert len(set(created_ids)) == 12, created_ids
     assert set(created_ids) == set(range(4, 16)), created_ids
     all_items = request("GET", "/items", 200)
     assert len(all_items) == 15

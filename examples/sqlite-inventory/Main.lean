@@ -33,24 +33,17 @@ instance : FromRow Item (Schema.stripConstraints itemsSchema) where
       let idVal : Int64 := idRaw
       let nameVal : String := nameRaw
       let qtyVal : Int64 := qtyRaw
-      if idVal < 1 then
-        .error s!"Item id must be >= 1, got {idVal}"
-      else if qtyVal < 1 then
-        .error s!"Item quantity must be >= 1, got {qtyVal}"
-      else
-        let idNat := idVal.toInt.toNat
-        let qtyNat := qtyVal.toInt.toNat
-        if hId : idNat ≥ 1 then
-          if hName : nameVal.length ≥ 1 then
-            if hQty : qtyNat ≥ 1 then
-              .ok {
-                id := ⟨idNat, hId⟩
-                name := ⟨nameVal, hName⟩
-                quantity := ⟨qtyNat, hQty⟩
-              }
-            else .error s!"Item quantity must be >= 1, got {qtyVal}"
+      if hId : idVal.toInt.toNat >= 1 then
+        if hQty : qtyVal.toInt.toNat >= 1 then
+          if hName : nameVal.length >= 1 then
+            .ok {
+              id := .mk idVal.toInt.toNat hId
+              name := .mk nameVal hName
+              quantity := .mk qtyVal.toInt.toNat hQty
+            }
           else .error "Item name must be non-empty"
-        else .error s!"Item id must be >= 1, got {idVal}"
+        else .error s!"Item quantity must be >= 1, got {qtyVal}"
+      else .error s!"Item id must be >= 1, got {idVal}"
 
 @[post "/items" 201]
 def create (db : Database) (body : NewItem) : ApiM Item := do
