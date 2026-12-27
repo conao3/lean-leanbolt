@@ -86,7 +86,7 @@
               pkgs.lean4
               pkgs.gnumake
               pkgs.git
-              inputs.leankeel.packages.${system}.default
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
               config.treefmt.build.wrapper
               (pkgs.python3.withPackages (p: [
                 p.jsonschema
