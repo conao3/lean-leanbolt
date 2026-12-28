@@ -24,11 +24,12 @@ limits. `App.serveWith` derives `maxChunkSize` and `maxBodySize` from `App.maxBo
 structure ServerConfig extends Std.Http.Config where
   address : Std.Net.SocketAddress := .v4 ⟨.ofParts 127 0 0 1, 8000⟩
 
-/-- The margin lets the app answer slightly oversized bodies with a JSON `413`. -/
+/-- The margin lets the app answer slightly oversized bodies with a JSON `413`.
+`Std.Http` counts chunked framing lines toward `maxBodySize`, so leave extra room for them. -/
 private def ServerConfig.forApp (config : ServerConfig) (maxBodyBytes : Nat) : Std.Http.Config :=
   { config.toConfig with
     maxChunkSize := maxBodyBytes + 64 * 1024
-    maxBodySize := maxBodyBytes + 64 * 1024 }
+    maxBodySize := maxBodyBytes + 128 * 1024 }
 
 instance : Std.Http.Server.Handler CompiledApp where
   ResponseBody := Std.Http.Body.Full
