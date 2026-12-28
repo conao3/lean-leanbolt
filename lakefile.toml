@@ -8,7 +8,7 @@ testDriver = "«leanbolt-test»"
 [[require]]
 name = "leandantic"
 git = "https://github.com/conao3/lean-leandantic"
-rev = "v0.1.0"
+rev = "e91752a8d61ff27d2710c64cc3fae4eb7c6dc5ca"
 
 [[lean_lib]]
 name = "Leanbolt"

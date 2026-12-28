@@ -8,7 +8,7 @@
     leankeel.url = "github:conao3/rust-leankeel";
     leankeel.inputs.nixpkgs.follows = "nixpkgs";
     leandantic = {
-      url = "github:conao3/lean-leandantic/v0.1.0";
+      url = "github:conao3/lean-leandantic/e91752a8d61ff27d2710c64cc3fae4eb7c6dc5ca";
       flake = false;
     };
   };
