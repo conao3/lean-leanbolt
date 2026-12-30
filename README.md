@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/banner.png" alt="leanbolt: Typed HTTP handlers and OpenAPI for Lean 4" width="880"></p>
 <p align="center"><strong>Typed HTTP handlers and OpenAPI for Lean 4</strong></p>
 <p align="center"><a href="https://github.com/conao3/lean-leanbolt/releases/latest"><img src="https://img.shields.io/github/v/release/conao3/lean-leanbolt" alt="Latest release"></a> <a href="https://github.com/conao3/lean-leanbolt/actions/workflows/ci.yml"><img src="https://github.com/conao3/lean-leanbolt/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/lean-leanbolt" alt="License: Apache-2.0"></a> <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.37.1-blue" alt="Lean v4.37.1"></a> <a href="https://github.com/conao3/lean-leanbolt/stargazers"><img src="https://img.shields.io/github/stars/conao3/lean-leanbolt?style=flat" alt="GitHub stars"></a></p>
-<p align="center"><a href="#quick-start">Quick start</a> | <a href="#build-your-first-api">First API</a> | <a href="#key-capabilities">Capabilities</a> | <a href="#documentation">Docs</a> | <a href="#development">Development</a> | <a href="#license">License</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> | <a href="#build-your-first-api">First API</a> | <a href="#key-capabilities">Capabilities</a> | <a href="#documentation">Docs</a> | <a href="#development">Development</a> | <a href="#name">Name</a> | <a href="#license">License</a></p>
 <h1>leanbolt</h1>
 
 Hand-written JSON decoders, response encoders, and OpenAPI specs drift apart as HTTP services grow. `leanbolt` is built on `Std.Http` and [leandantic](https://github.com/conao3/lean-leandantic) to derive routing, strict request validation, response encoding, and an OpenAPI 3.1.0 specification from one typed Lean 4 function.
@@ -14,7 +14,7 @@ Launch the built-in inventory API with Swagger UI (`/docs`), ReDoc (`/redoc`), S
 nix run github:conao3/lean-leanbolt
 ```
 
-Open `http://127.0.0.1:8000/docs`, or send a request (`curl -i --json '{"name":"","quantity":0}' http://127.0.0.1:8000/items` returns HTTP `422` listing both violations together).
+Open http://127.0.0.1:8000/docs, or send a request (`curl -i --json '{"name":"","quantity":0}' http://127.0.0.1:8000/items` returns HTTP `422` listing both violations together).
 
 **Before:** manual decoding hides later errors and leaves OpenAPI in a separate file.
 
@@ -99,6 +99,10 @@ nix build                         # isolated build of leanbolt-demo + lake test
 nix develop -c make audit         # leanassay mutation audit on BodyLimit
 nix develop -c make check-sqlite  # build and test examples/sqlite-inventory
 ```
+
+## Name
+
+`leanbolt` combines **Lean** with **bolt**, reflecting fast HTTP request handling in Lean 4 that bolts routing, strict validation, JSON encoding, and OpenAPI 3.1.0 generation onto a single typed handler function. `leanbolt` is an independent library unaffiliated with the OpenAPI Initiative, SmartBear (Swagger), or the Lean FRO.
 
 ## License
 
